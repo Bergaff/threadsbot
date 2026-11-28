@@ -134,3 +134,30 @@ describe("edge cache key includes the language cookie", () => {
     expect(await hit?.text()).toBe("EN page");
   });
 });
+
+describe("pr102: токен подписчика (?auth=) не остаётся в адресе", () => {
+  it("валидный токен: кука + 302 на тот же адрес без auth (другие параметры сохраняются)", async () => {
+    const { createAuthToken } = await import("../src/auth");
+    const token = await createAuthToken(369269146, "s");
+    const { env } = makeEnv();
+    const realPrepare = env.DB.prepare;
+    env.DB.prepare = (sql: string) => {
+      if (/FROM subscriptions WHERE user_id=\?/.test(sql)) {
+        const stmt: any = { bind: () => stmt, first: async () => ({ user_id: 369269146, expires_at: new Date(Date.now() + 86_400_000).toISOString() }) };
+        return stmt;
+      }
+      return realPrepare(sql);
+    };
+    const { res } = await get(`/@zuck?auth=${token}&lang=en`, {}, env);
+    expect(res.status).toBe(302);
+    expect(res.headers.get("location")).toBe("/@zuck?lang=en");
+    expect(res.headers.get("set-cookie")).toContain(`threads_auth=${token}`);
+  });
+
+  it("неверный токен: тоже убираем из адреса, куку не ставим", async () => {
+    const { res } = await get("/?auth=369269146.badbadbad");
+    expect(res.status).toBe(302);
+    expect(res.headers.get("location")).toBe("/");
+    expect(res.headers.get("set-cookie")).toBeNull();
+  });
+});

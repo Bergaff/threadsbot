@@ -77,12 +77,13 @@ describe("plans", () => {
 });
 
 describe("site: no prices, ad placeholder, voluntary donations", () => {
-  it("home has no prices; ad space is a placeholder with email and bot contacts", async () => {
+  it("home has no prices; ad space is a placeholder with Telegram contacts (pr102: no email)", async () => {
     const html = await renderHomePage({ BOT_USERNAME: "threadsreaderbot" } as Env, "ru").text();
     expect(html).not.toContain('id="pricing"');
     expect(html).not.toMatch(/\b129 ₽|\b890 ₽|Тарифы Premium/);
     expect(html).toContain("Здесь может быть ваша реклама");
-    expect(html).toContain("mailto:silviojurk70@gmail.com");
+    expect(html).not.toContain("mailto:");
+    expect(html).toContain('href="https://t.me/olekksiy"');
     expect(html).toContain("https://t.me/threadsreaderbot?start=ads");
     expect(html).not.toMatch(/VPN и приватный доступ|Отключить рекламу/);
     expect(html).toContain('href="/donate?lang=ru"');

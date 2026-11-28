@@ -7,6 +7,7 @@
  * - Сайт бесплатный. Пожертвование ДОБРОВОЛЬНОЕ и ничего не открывает.
  * - Оплата картой/СБП - касса RollyPay (src/rollypay.ts); без ключа кассы - заглушка. Stars и USDT - через бота.
  */
+import { ADS_CONTACT_URL } from "./rtb";
 import { DONATIONS, botDonateLink, donationPrice, type Donation, type PayMethod } from "./plans";
 
 type Lang = "ru" | "en";
@@ -71,17 +72,16 @@ export const DONATE_CSS = `
 /** Заглушка рекламного места: «Здесь может быть ваша реклама». */
 export function renderAdPlaceholder(lang: Lang, botUser: string): string {
   const isEn = lang === "en";
-  const subject = encodeURIComponent(isEn ? "Advertising on threadsviewer.online" : "Реклама на threadsviewer.online");
   return `
     <div class="ad-placeholder" id="adPlaceholder">
       <div>
         <div class="ad-placeholder-tag">${isEn ? "Ad space" : "Рекламное место"}</div>
         <div class="ad-placeholder-title">${isEn ? "Your ad could be here" : "Здесь может быть ваша реклама"}</div>
-        <div class="ad-placeholder-desc">${isEn ? "Interested in placing an ad? Write to us by email or in the Telegram bot." : "Хотите разместить рекламу? Напишите на почту или в Telegram-бот."}</div>
+        <div class="ad-placeholder-desc">${isEn ? "Interested in placing an ad? Write to us in Telegram." : "Хотите разместить рекламу? Напишите нам в Telegram."}</div>
       </div>
       <div class="ad-placeholder-actions">
-        <a href="mailto:${ADS_EMAIL}?subject=${subject}" rel="nofollow">${ADS_EMAIL}</a>
-        <a href="https://t.me/${esc(botUser)}?start=ads" target="_blank" rel="noopener nofollow">${isEn ? "Write in Telegram" : "Написать в Telegram"}</a>
+        <a href="${ADS_CONTACT_URL}" target="_blank" rel="noopener nofollow">${isEn ? "Write in Telegram" : "Написать в Telegram"}</a>
+        <a href="https://t.me/${esc(botUser)}?start=ads" target="_blank" rel="noopener nofollow">${isEn ? "Telegram bot" : "Telegram-бот"}</a>
       </div>
     </div>`;
 }

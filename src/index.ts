@@ -612,6 +612,18 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       return { isPremium: false };
     }
 
+    // Ссылка подписчика из бота (?auth=ТОКЕН): ставим куку и сразу убираем токен из адреса (pr102).
+    // Иначе личный токен оставался в адресной строке, истории и отчётах Метрики (было 107 просмотров «/?auth=...»)
+    // и уходил дальше при пересылке ссылки.
+    if (request.method === "GET" && url.searchParams.has("auth") && !url.pathname.startsWith("/api/")) {
+      const { newAuthCookie } = await checkPremiumUser(request, env);
+      const clean = new URL(url.toString());
+      clean.searchParams.delete("auth");
+      const headers = new Headers({ location: clean.pathname + clean.search, "cache-control": "no-store", "referrer-policy": "no-referrer" });
+      if (newAuthCookie) headers.append("Set-Cookie", newAuthCookie);
+      return new Response(null, { status: 302, headers });
+    }
+
     // ==========================================
     // ЗАГЛУШКА «ТЕХНИЧЕСКИЕ НЕПОЛАДКИ» (pr87): cookies всех аккаунтов перестали работать.
     // Закрываем только то, что без аккаунтов не работает (главная, профили, посты, их API).
