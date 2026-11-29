@@ -10,6 +10,10 @@
 function edgeCacheKey(request: Request, url: URL): Request {
   const m = (request.headers.get("cookie") || "").match(/(?:^|;\s*)lang=(ru|en)/i);
   const key = new URL(url.toString());
+  // Метки источника (бот, «Поделиться», реклама) страницу не меняют - один кэш на всех (pr104)
+  for (const p of [...key.searchParams.keys()]) {
+    if (/^utm_/i.test(p) || p === "yclid" || p === "fbclid" || p === "gclid") key.searchParams.delete(p);
+  }
   if (m && !key.searchParams.has("lang")) key.searchParams.set("__lang", m[1].toLowerCase());
   return new Request(key.toString(), { method: "GET" });
 }

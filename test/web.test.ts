@@ -730,7 +730,7 @@ describe("Web Viewer SSR & Routing", () => {
       // 5. Clean-param and disallow directives in robots.txt
       const robotsRes = renderRobotsTxt("https://threadsviewer.online");
       const robotsTxt = await robotsRes.text();
-      expect(robotsTxt).toContain("Clean-param: ref&auth&payment&v /");
+      expect(robotsTxt).toContain("Clean-param: ref&auth&payment&v&utm_source&utm_medium&utm_campaign /");
       expect(robotsTxt).toContain("Disallow: /admin");
       expect(robotsTxt).toContain("Disallow: /pay");
     });

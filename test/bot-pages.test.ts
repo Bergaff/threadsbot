@@ -112,4 +112,14 @@ describe("bot: post pages", () => {
     expect(texts.some((t) => t.includes("12 постов"))).toBe(true);
     expect(JSON.stringify(calls.map((c) => c.body.reply_markup || ""))).toContain("text:zuck:1");
   });
+
+  it("pr104: под постами - кнопка «Открыть @zuck на сайте» с UTM-метками бота", async () => {
+    const calls = tgMock();
+    threadsMock.fetchPosts.mockResolvedValue({ status: "ok", data: posts });
+    await press(new Bot(makeEnv()), "text:zuck:0");
+    const buttons = calls.flatMap((c) => (c.body.reply_markup?.inline_keyboard || []).flat()) as Array<{ text: string; url?: string }>;
+    const site = buttons.find((b) => b.url && b.url.includes("/@zuck"));
+    expect(site?.text).toBe("🌐 Открыть @zuck на сайте");
+    expect(site?.url).toBe("https://threadsviewer.online/@zuck?utm_source=telegram_bot&utm_medium=bot&utm_campaign=posts");
+  });
 });

@@ -1959,7 +1959,7 @@ export function renderHomePage(
   const t = I18N[lang];
   const tgUser = getBotUsername(env);
   const homeCanonical = `${origin}/${lang === 'en' ? 'en/' : ''}`;
-  const ver = env.VERSION || "pr103-2026-11-28-rtb-off";
+  const ver = env.VERSION || "pr104-2026-11-28-bot-site-share";
 
   const html = `<!DOCTYPE html>
 <html lang="${lang}">
@@ -2401,6 +2401,14 @@ export function renderHomePage(
   });
 }
 
+/** Ссылка «Отправить в Telegram» для профиля (pr104): t.me/share с чистым адресом профиля и меткой источника */
+export function telegramShareUrl(origin: string, username: string, lang: Lang): string {
+  const u = String(username || "").replace(/^@/, "").toLowerCase();
+  const target = `${String(origin).replace(/\/+$/, "")}/@${u}?${lang === "en" ? "lang=en&" : ""}utm_source=share&utm_medium=telegram`;
+  const text = lang === "en" ? `@${u} on Threads - read without an account` : `@${u} в Threads - читать без регистрации`;
+  return `https://t.me/share/url?url=${encodeURIComponent(target)}&text=${encodeURIComponent(text)}`;
+}
+
 export function renderProfilePage(
   env: Env,
   username: string,
@@ -2569,9 +2577,9 @@ export function renderProfilePage(
   <link rel="alternate" hreflang="ru" href="${origin}/@${esc(cleanUser)}">
   <link rel="alternate" hreflang="en" href="${origin}/@${esc(cleanUser)}?lang=en">
   <link rel="alternate" hreflang="x-default" href="${origin}/@${esc(cleanUser)}">
-  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=${esc(env.VERSION || 'pr103-2026-11-28-rtb-off')}">
-  <link rel="alternate icon" href="/favicon.ico?v=${esc(env.VERSION || 'pr103-2026-11-28-rtb-off')}">
-  <link rel="apple-touch-icon" href="/favicon.svg?v=${esc(env.VERSION || 'pr103-2026-11-28-rtb-off')}">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=${esc(env.VERSION || 'pr104-2026-11-28-bot-site-share')}">
+  <link rel="alternate icon" href="/favicon.ico?v=${esc(env.VERSION || 'pr104-2026-11-28-bot-site-share')}">
+  <link rel="apple-touch-icon" href="/favicon.svg?v=${esc(env.VERSION || 'pr104-2026-11-28-bot-site-share')}">
   <meta property="og:site_name" content="Threads Viewer">
   <meta property="og:type" content="${targetPost ? 'article' : 'profile'}">
   <meta property="og:title" content="${esc(ogTitle)}">
@@ -2683,9 +2691,12 @@ export function renderProfilePage(
         <a href="https://t.me/${esc(tgUser)}?start=track_${esc(cleanUser)}" target="_blank" rel="noopener" class="btn-sharp">
           ${t.track_in_bot}
         </a>
-        <button class="btn-sharp" onclick="shareProfile()">
-          ${t.share_profile}
+        <button class="btn-sharp" id="shareProfileBtn" onclick="shareProfile()">
+          📤 ${t.share_profile}
         </button>
+        <a class="btn-sharp btn-share-tg" href="${esc(telegramShareUrl(origin, cleanUser, lang))}" target="_blank" rel="noopener nofollow">
+          ✈️ ${lang === "en" ? "Send in Telegram" : "Отправить в Telegram"}
+        </a>
       </div>
     </div>
 
@@ -2843,13 +2854,32 @@ export function renderProfilePage(
       setTimeout(function() { t.style.display = 'none'; }, 2000);
     }
 
-    function shareProfile() {
+    // pr104: на телефоне - системное меню «Поделиться» (Telegram, WhatsApp...), на компьютере - копирование ссылки.
+    // В ссылке utm_source=share: в Метрике видно, сколько людей пришло по пересланным ссылкам.
+    function profileShareUrl() {
+      var q = new URLSearchParams(window.location.search);
+      var out = new URLSearchParams();
+      if (q.get('lang') === 'en') out.set('lang', 'en');
+      out.set('utm_source', 'share');
+      return window.location.origin + '/@' + currentUsername + '?' + out.toString();
+    }
+    function copyShareUrl(url) {
       if (navigator.clipboard) {
-        navigator.clipboard.writeText(window.location.href);
-        showToast('${t.toast_profile_copied}');
+        navigator.clipboard.writeText(url).then(function() { showToast('${t.toast_profile_copied}'); }, function() { showToast(url); });
       } else {
-        showToast(window.location.href);
+        showToast(url);
       }
+    }
+    function shareProfile() {
+      var url = profileShareUrl();
+      var touch = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+      if (navigator.share && touch) {
+        navigator.share({ title: document.title, url: url }).catch(function(e) {
+          if (!e || e.name !== 'AbortError') copyShareUrl(url);
+        });
+        return;
+      }
+      copyShareUrl(url);
     }
 
     function copyPostLink(idx, identifier) {
@@ -3695,9 +3725,9 @@ export function renderNotFoundPage(lang: Lang = "ru", origin = "https://threadsv
   <meta name="mitgo-verification" content="29cab922-c980-4a1e-befe-778cda341cad">
   <meta name="octoclick-verification" content="606e95d69781b66aad762b85526bb4eb">
   <meta name="octoclick-verification" content="d5d73c85da6094ca132849a4fc7b3a67">
-  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=pr103-2026-11-28-rtb-off">
-  <link rel="alternate icon" href="/favicon.ico?v=pr103-2026-11-28-rtb-off">
-  <link rel="apple-touch-icon" href="/favicon.svg?v=pr103-2026-11-28-rtb-off">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=pr104-2026-11-28-bot-site-share">
+  <link rel="alternate icon" href="/favicon.ico?v=pr104-2026-11-28-bot-site-share">
+  <link rel="apple-touch-icon" href="/favicon.svg?v=pr104-2026-11-28-bot-site-share">
   <script>
     (function(){
       var t = localStorage.getItem('threads_theme');
@@ -3808,7 +3838,7 @@ Disallow: /stats
 Disallow: /pay
 Disallow: /donate
 
-Clean-param: ref&auth&payment&v /
+Clean-param: ref&auth&payment&v&utm_source&utm_medium&utm_campaign /
 
 Sitemap: ${origin}/sitemap.xml
 `;
@@ -3944,7 +3974,7 @@ function renderShopShell(
   <meta property="og:title" content="${esc(opts.title)}">
   <meta property="og:description" content="${esc(opts.description)}">
   <meta property="og:type" content="website">
-  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=pr103-2026-11-28-rtb-off">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=pr104-2026-11-28-bot-site-share">
   <script>
     (function(){
       var t = localStorage.getItem("threads_theme");
