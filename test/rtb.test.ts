@@ -138,12 +138,21 @@ window.yaContextCb.push(() => {
     expect(html).toMatch(/\.rtb-slot \{[^}]*overflow: hidden/);
   });
 
-  it("wrangler.toml: основной блок R-A-20435188-1", async () => {
+  it("pr103: РСЯ в wrangler.toml отключена, ID для включения записаны в комментарии", async () => {
     // @ts-ignore - в проекте нет типов Node
     const fs: any = await import("node:fs");
     const toml: string = fs.readFileSync("wrangler.toml", "utf8");
-    expect(toml).toMatch(/^YANDEX_RTB_MAIN = "R-A-20435188-1"$/m);
-    expect(toml).toMatch(/^YANDEX_RTB_LEFT = "R-A-20435188-2"$/m);
-    expect(toml).toMatch(/^YANDEX_RTB_RIGHT = "R-A-20435188-3"$/m);
+    expect(toml).toMatch(/^YANDEX_RTB_MAIN = ""$/m);
+    expect(toml).toMatch(/^YANDEX_RTB_LEFT = ""$/m);
+    expect(toml).toMatch(/^YANDEX_RTB_RIGHT = ""$/m);
+    expect(toml).toContain('MAIN = "R-A-20435188-1", LEFT = "R-A-20435188-2", RIGHT = "R-A-20435188-3"');
+  });
+
+  it("pr103: без ID РСЯ - ни скрипта Яндекса, ни колонок, вместо блока заглушка с Telegram", async () => {
+    const html = await renderHomePage({ BOT_USERNAME: "threadsreaderbot" } as any, "ru", false).text();
+    expect(html).not.toContain("yandex.ru/ads/system/context.js");
+    expect(html).not.toContain('class="rtb-rails"');
+    expect(html).toContain('id="adPlaceholder"');
+    expect(html).toContain('href="https://t.me/olekksiy"');
   });
 });

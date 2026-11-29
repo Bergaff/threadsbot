@@ -53,7 +53,7 @@ STATS_EXCLUDE_IDS = "369330135,657708753"
 BASE_URL = "https://www.threads.com"
 SITE_URL = "https://threadsviewer.online"
 SITE_DOMAIN = "threadsviewer.online"
-VERSION = "pr102-2026-11-28-auth-clean-url"
+VERSION = "pr103-2026-11-28-rtb-off"
 BOT_USERNAME = "threadsreaderbot"
 # Касса RollyPay (оплата картой/СБП). UUID кассы не секрет.
 # Секреты задаются командами: npx wrangler secret put ROLLYPAY_API_KEY / ROLLYPAY_SIGNING_SECRET
@@ -66,9 +66,12 @@ KEEPALIVE_HOURS = "12"
 # Нужен Рекламной сети Яндекса: без него Яндекс не видит посетителей сайта.
 YANDEX_METRIKA_ID = "114284988"
 # Рекламная сеть Яндекса: у каждого места свой блок (один блок - один раз на странице). Пусто - места нет.
-YANDEX_RTB_MAIN = "R-A-20435188-1"
-YANDEX_RTB_LEFT = "R-A-20435188-2"
-YANDEX_RTB_RIGHT = "R-A-20435188-3"
+# ОТКЛЮЧЕНО 28.11.2026 (pr103): РСЯ отклонила площадку, повторная модерация - с 28.12.2026.
+# Чтобы включить обратно, вернуть: MAIN = "R-A-20435188-1", LEFT = "R-A-20435188-2", RIGHT = "R-A-20435188-3".
+# Пока пусто - скрипт Яндекса не грузится, вместо блока заглушка «Здесь может быть ваша реклама» (Telegram).
+YANDEX_RTB_MAIN = ""
+YANDEX_RTB_LEFT = ""
+YANDEX_RTB_RIGHT = ""
 
 # Custom domain
 [[routes]]
