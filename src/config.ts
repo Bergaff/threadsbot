@@ -46,6 +46,8 @@ export interface Env {
   SPONSOR_EN_DESC?: string;
   /** Как часто прогревать каждый аккаунт, чтобы Meta продлевала sessionid (часы). */
   KEEPALIVE_HOURS?: string;
+  /** "0" - профили всегда через браузер; по умолчанию сначала пробуем публичную страницу без браузера (pr105) */
+  HTTP_FIRST?: string;
 }
 
 export const LIMITS = {
@@ -72,6 +74,10 @@ export const LIMITS = {
   perHour: 15,
   perDay: 50,
   cacheMinutes: 15,
+  /** pr105: свежая копия профиля (после - «Сохранённая копия» + фоновое обновление). Было 15 мин */
+  profileCacheMinutes: 30,
+  /** pr105: комментарии к посту (только через браузер). Было 15 мин */
+  commentsCacheMinutes: 60,
   accountHourly: 20,
   /** Как часто проверять cookies-файлы аккаунтов (в секундах) — 6ч */
   diagnoseIntervalSec: 21_600,
@@ -91,3 +97,9 @@ export const adminPassword = (env: Env): string => env.ADMIN_PASSWORD || "admin"
 export const botUsername = (env: Env): string => env.BOT_USERNAME || "threadsreaderbot";
 export const siteUrl = (env: Env): string => env.SITE_URL || "https://threadsviewer.online";
 export const siteDomain = (env: Env): string => env.SITE_DOMAIN || "threadsviewer.online";
+/** Сколько минут копия в таблице cache считается свежей (pr105: у профилей и комментариев дольше) */
+export function cacheTtlMinutes(mode: string): number {
+  if (mode === "web_profile") return LIMITS.profileCacheMinutes;
+  if (mode === "comments") return LIMITS.commentsCacheMinutes;
+  return LIMITS.cacheMinutes;
+}

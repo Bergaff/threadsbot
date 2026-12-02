@@ -1125,6 +1125,13 @@ export type PublicProfileResult = {
   posts?: Post[];
   /** Короткое описание того, что удалось достать - для логов */
   detail?: string;
+  /**
+   * Посты автора из встроенного JSON ленты (edges -> thread_items), разобранные тем же сборщиком,
+   * что и сетевые ответы браузера (pr105): с картинками, видео, лайками и ответами.
+   */
+  feedPosts?: Post[];
+  /** Threads в этом JSON сам сообщил, что лента закончилась (has_next_page=false) */
+  feedEnd?: boolean;
 };
 
 function decodeEntities(value: string): string {
@@ -1352,18 +1359,20 @@ export function walkForPosts(root: any, ownerUsername: string, seen: Set<string>
  * Используется и как вето на ложный user_not_found, и как фолбэк-источник данных,
  * когда все аккаунты-скраперы не дали достоверного ответа.
  */
-export async function fetchPublicProfile(username: string): Promise<PublicProfileResult> {
+export async function fetchPublicProfile(username: string, opts: { fast?: boolean } = {}): Promise<PublicProfileResult> {
   const clean = username.toLowerCase().replace(/^@/, "");
-  const hosts = ["https://www.threads.net", "https://www.threads.com"];
-  const uas = [
-    "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
+  const GOOGLEBOT = "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)";
+  // fast (pr105): одна быстрая попытка для «сначала без браузера» - чтобы неудача почти не задерживала посетителя
+  const hosts = opts.fast ? ["https://www.threads.com"] : ["https://www.threads.net", "https://www.threads.com"];
+  const uas = opts.fast ? [GOOGLEBOT] : [
+    GOOGLEBOT,
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
   ];
 
   for (const host of hosts) {
     for (const ua of uas) {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 9_000);
+      const timer = setTimeout(() => controller.abort(), opts.fast ? 4_000 : 9_000);
       try {
         const res = await fetch(`${host}/@${clean}`, {
           redirect: "follow",
@@ -1447,11 +1456,20 @@ export async function fetchPublicProfile(username: string): Promise<PublicProfil
         }
         posts.splice(0, posts.length, ...sortPostsNewestFirst(posts));
 
+        // Строгий разбор ленты (только посты этого автора, полные медиа) - для «сначала без браузера»
+        const fc = new FeedCollector(clean);
+        for (const block of jsonScriptBlocks(html)) {
+          try { fc.ingestJson(block); } catch { /* битый блок - пропускаем */ }
+        }
+        const feedPosts = sortPostsNewestFirst(fc.posts as Post[]);
+
         return {
           exists: true,
           profile,
           posts: posts.slice(0, 20),
-          detail: `${host}: имя="${displayName}", bio=${bio.length} симв., avatar=${ogImage ? "есть" : "нет"}, постов=${posts.length}`,
+          feedPosts,
+          feedEnd: fc.hasNextPage === false,
+          detail: `${host}: имя="${displayName}", bio=${bio.length} симв., avatar=${ogImage ? "есть" : "нет"}, постов=${posts.length}, из ленты=${feedPosts.length}`,
         };
       } catch {
         // таймаут или блок - пробуем следующую комбинацию
@@ -1622,13 +1640,64 @@ async function collectProfileHeader(page: Page, fallbackUsername: string): Promi
   }, fallbackUsername);
 }
 
+/** Сколько постов нужно из публичной страницы, чтобы не запускать браузер (pr105) */
+export function httpFirstEnough(feedCount: number, amount: number): boolean {
+  if (amount > 20) return false; // «Загрузить ещё»: публичная страница не листает ленту
+  return feedCount >= Math.min(amount, HTTP_FIRST_MIN_POSTS);
+}
+export const HTTP_FIRST_MIN_POSTS = 10;
+
+/** Выключатель: HTTP_FIRST = "0" в wrangler.toml - всегда через браузер, как до pr105 */
+export function httpFirstEnabled(env: Pick<Env, "HTTP_FIRST">): boolean {
+  return String(env.HTTP_FIRST ?? "1").trim() !== "0";
+}
+
+/**
+ * Если публичная страница несколько раз подряд не дала ленту (Threads поменял разметку),
+ * перестаём тратить на неё время посетителей на 30 минут. Счётчик - в памяти сервера.
+ */
+const httpFirstHealth = { fails: 0, pausedUntil: 0 };
+export function _resetHttpFirstHealth(): void { httpFirstHealth.fails = 0; httpFirstHealth.pausedUntil = 0; }
+
+async function tryHttpFirst(env: Env, username: string, amount: number): Promise<{ data: ProfileData | null; pub?: PublicProfileResult }> {
+  if (!httpFirstEnabled(env) || amount > 20 || Date.now() < httpFirstHealth.pausedUntil) return { data: null };
+  const t0 = Date.now();
+  let pub: PublicProfileResult;
+  try {
+    pub = await fetchPublicProfile(username, { fast: true });
+  } catch {
+    return { data: null };
+  }
+  const feed = pub.feedPosts || [];
+  if (pub.exists === true && pub.profile && httpFirstEnough(feed.length, amount)) {
+    httpFirstHealth.fails = 0;
+    await logSystem(env, "info", "scraper", `Успешно загружен профиль @${username}: ${Math.min(feed.length, amount)} постов без браузера (публичная страница, ${Date.now() - t0} мс)`);
+    return { data: { profile: pub.profile, posts: feed.slice(0, Math.max(amount, 20)), source: "http", endReached: pub.feedEnd === true && feed.length < amount }, pub };
+  }
+  // Профиль существует, но постов мало (новый/пустой автор) - это не поломка, счётчик не трогаем
+  if (pub.exists !== true || !pub.profile) {
+    if (++httpFirstHealth.fails >= 3) { httpFirstHealth.pausedUntil = Date.now() + 30 * 60_000; httpFirstHealth.fails = 0; }
+  }
+  await logSystem(env, "info", "scraper", `@${username}: без браузера не хватило данных (${pub.detail || "нет ответа"}), запускаем браузер`);
+  // 404 не кешируем как httpCheck: окончательный вердикт «не найден» по-прежнему выносят аккаунты + полная проверка
+  return { data: null, pub: pub.exists === true ? pub : undefined };
+}
+
 export async function fetchProfileWithPosts(
   env: Env,
   username: string,
-  amount = 20
+  amount = 20,
+  opts: { browserOnly?: boolean } = {}
 ): Promise<{ data: ProfileData | null; status: ThreadsStatus; account?: string; error?: string }> {
   const tried: string[] = [];
   const state = await newVerdictState(env);
+
+  // СНАЧАЛА БЕЗ БРАУЗЕРА (pr105). Публичная страница профиля отдаёт ленту автора готовым JSON
+  // примерно за секунду. Если постов достаточно - браузер (платные часы Browser Run) не запускаем,
+  // а посетитель получает ответ быстрее. Иначе - обычный путь через аккаунты, как раньше.
+  const httpFirst = opts.browserOnly ? { data: null } as { data: null; pub?: PublicProfileResult } : await tryHttpFirst(env, username, amount);
+  if (httpFirst.data) return { data: httpFirst.data, status: "ok", account: "public-http" };
+  if (httpFirst.pub) state.httpCheck = httpFirst.pub;
 
   while (true) {
     const account = await chooseAccount(env, tried);

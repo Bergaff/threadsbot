@@ -1,0 +1,84 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { _resetHttpFirstHealth, fetchProfileWithPosts, httpFirstEnabled, httpFirstEnough } from "../src/threads";
+import { cacheTtlMinutes, LIMITS } from "../src/config";
+
+/** Публичная страница профиля: метаданные + встроенный JSON ленты (как отдаёт Threads краулерам) */
+function profileHtml(user: string, n: number, opts: { otherAuthor?: boolean } = {}) {
+  const post = (i: number, author = user) => ({
+    post: {
+      code: `C${i}xx`, pk: `${i}`, user: { username: author, profile_pic_url: "https://cdn.example/a.jpg" },
+      caption: { text: `post ${i}` }, taken_at: 1764000000 - i * 3600, like_count: i, text_post_app_info: { direct_reply_count: 2, reply_to_author: null },
+      image_versions2: { candidates: [{ url: `https://scontent.cdninstagram.com/img${i}.jpg`, width: 1080 }] },
+    },
+  });
+  const edges = Array.from({ length: n }, (_, i) => ({ node: { thread_items: [post(i + 1)] } }));
+  if (opts.otherAuthor) edges.push({ node: { thread_items: [post(99, "stranger")] } });
+  const json = { require: [["ScheduledServerJS", "handle", null, [{ __bbox: { result: { data: { mediaData: { edges, page_info: { has_next_page: true, end_cursor: "abc" } } } } } }]]] };
+  return `<!DOCTYPE html><html><head><title>Mark Zuckerberg (@${user}) • Threads</title>
+<meta property="og:title" content="Mark Zuckerberg (@${user}) • Threads, Say more">
+<meta property="og:image" content="https://cdn.example/avatar.jpg"></head><body>
+<script type="application/json" data-sjs>${JSON.stringify(json)}</script></body></html>`;
+}
+
+const env = (extra: Record<string, unknown> = {}) => ({ DB: { prepare: () => { const s: any = { bind: () => s, run: async () => ({}), first: async () => null, all: async () => ({ results: [] }) }; return s; } }, ...extra }) as any;
+
+afterEach(() => { vi.unstubAllGlobals(); _resetHttpFirstHealth(); });
+
+describe("pr105: профиль сначала без браузера", () => {
+  it("порог: 10 постов для обычной загрузки, «Загрузить ещё» - всегда браузер", () => {
+    expect(httpFirstEnough(20, 20)).toBe(true);
+    expect(httpFirstEnough(10, 20)).toBe(true);
+    expect(httpFirstEnough(9, 20)).toBe(false);
+    expect(httpFirstEnough(3, 3)).toBe(true); // проверка новых постов у отслеживаемых авторов
+    expect(httpFirstEnough(20, 40)).toBe(false);
+    expect(httpFirstEnabled({})).toBe(true);
+    expect(httpFirstEnabled({ HTTP_FIRST: "0" })).toBe(false);
+  });
+
+  it("публичная страница дала ленту - браузер не запускается, посты только автора, с картинками", async () => {
+    const fetchMock = vi.fn(async () => new Response(profileHtml("zuck", 12, { otherAuthor: true }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const r = await fetchProfileWithPosts(env(), "zuck", 20);
+    expect(r.status).toBe("ok");
+    expect(r.account).toBe("public-http");
+    expect(r.data?.source).toBe("http");
+    expect(r.data?.partial).toBeUndefined();
+    expect(r.data?.profile.displayName).toBe("Mark Zuckerberg");
+    expect(r.data?.posts.length).toBe(12);
+    expect(r.data?.posts.every((p) => p.author === "zuck")).toBe(true);
+    expect(r.data?.posts[0]).toMatchObject({ id: "C1xx", text: "post 1", has_image: true, imageUrl: "https://scontent.cdninstagram.com/img1.jpg", likes: "1", replies: "2" });
+    // одна быстрая попытка, без перебора хостов
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("постов мало - идём обычным путём (через аккаунты)", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(profileHtml("zuck", 4), { status: 200 })));
+    const r = await fetchProfileWithPosts(env(), "zuck", 20);
+    // В тесте нет живых аккаунтов: дошли до финального HTTP-фолбэка, а не вернули 4 поста как полный ответ
+    expect(r.data?.partial).toBe(true);
+  });
+
+  it("HTTP_FIRST=0 и ежедневная диагностика (browserOnly) - публичную страницу заранее не спрашиваем", async () => {
+    const fetchMock = vi.fn(async () => new Response(profileHtml("zuck", 12), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const a = await fetchProfileWithPosts(env({ HTTP_FIRST: "0" }), "zuck", 20);
+    expect(a.data?.partial).toBe(true); // только финальный фолбэк
+    const b = await fetchProfileWithPosts(env(), "zuck", 20, { browserOnly: true });
+    expect(b.data?.partial).toBe(true);
+  });
+});
+
+describe("pr105: кэш и Keep-Alive", () => {
+  it("профиль свежий 30 мин, комментарии 60, остальное 15", () => {
+    expect(cacheTtlMinutes("web_profile")).toBe(30);
+    expect(cacheTtlMinutes("comments")).toBe(60);
+    expect(cacheTtlMinutes("text")).toBe(LIMITS.cacheMinutes);
+  });
+  it("wrangler.toml: Keep-Alive раз в 24 часа, HTTP_FIRST включён", async () => {
+    // @ts-ignore - в проекте нет типов Node
+    const fs: any = await import("node:fs");
+    const toml: string = fs.readFileSync("wrangler.toml", "utf8");
+    expect(toml).toMatch(/^KEEPALIVE_HOURS = "24"$/m);
+    expect(toml).toMatch(/^HTTP_FIRST = "1"$/m);
+  });
+});

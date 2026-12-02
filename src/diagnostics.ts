@@ -109,7 +109,7 @@ export async function runDiagnostics(env: Env, trigger: "cron" | "manual" = "cro
   } else if (alive === 0) {
     add({ id: "posts", name: "Загрузка постов", status: "fail", ms: 0, detail: "нет живых аккаунтов - браузерная загрузка невозможна" });
   } else {
-    const r = await timed(() => fetchProfileWithPosts(env, DIAG_USERNAME, 10));
+    const r = await timed(() => fetchProfileWithPosts(env, DIAG_USERNAME, 10, { browserOnly: true }));
     const f = r.value;
     posts = f?.data?.posts || [];
     const viaHttp = f?.data?.source === "http";
@@ -150,9 +150,9 @@ export async function runDiagnostics(env: Env, trigger: "cron" | "manual" = "cro
     const p = r.value;
     const status: DiagStatus = p?.exists === true ? "ok" : p?.exists === false ? "fail" : "warn";
     const detail = p?.exists === true
-      ? `публичная страница отдаёт профиль${p.posts ? `, постов ${p.posts.length}` : ""}`
+      ? `публичная страница отдаёт профиль${p.posts ? `, постов ${p.posts.length}` : ""}; лента для загрузки без браузера: ${p.feedPosts?.length || 0} постов${(p.feedPosts?.length || 0) >= 10 ? " - профили грузятся без Browser Run" : " - мало, профили идут через браузер"}`
       : p?.exists === false ? "Threads ответил 404 на эталонный профиль" : `ответа нет${r.error ? `: ${r.error}` : p?.detail ? `: ${p.detail}` : ""} (это запасной путь, основной - браузер)`;
-    add({ id: "http", name: "HTTP-фолбэк", status, ms: r.ms, detail });
+    add({ id: "http", name: "Без браузера (HTTP)", status, ms: r.ms, detail });
   }
 
   // 7. Ошибки живых пользователей за 24ч

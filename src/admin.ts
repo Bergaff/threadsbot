@@ -294,6 +294,13 @@ export async function handleAdminRoute(request: Request, env: Env): Promise<Resp
     return Response.json({ ok: true });
   }
 
+  // Admin API Action: Delete all dead accounts (pr105) - нерабочие сессии одной кнопкой
+  if (path === "/admin/api/account/delete-dead" && request.method === "POST") {
+    const names = await db.deadAccountList();
+    for (const n of names) await db.accountDelete(n);
+    return Response.json({ ok: true, deleted: names.length, names });
+  }
+
   // Admin API Action: Reset all statuses
   if (path === "/admin/api/reset-statuses" && request.method === "POST") {
     const count = await resetAccountStatuses(env);
@@ -1419,6 +1426,7 @@ async function renderDashboardPage(env: Env, db: Database, statsFlash = ""): Pro
       }).join("")
     : `<div style="color:#777;padding:8px 0;">Логов пока нет. События скрапера и тестов будут появляться здесь.</div>`;
 
+  const deadCount = stats.filter((a: any) => !a.is_alive).length;
   const deadAlert = (counts.total > 0 && !counts.alive)
     ? `<div style="background:rgba(239,68,68,0.12);border:1px solid #ef4444;color:#ef4444;padding:12px 16px;margin-bottom:14px;font-size:0.88rem;">
         <b>Внимание:</b> все технические аккаунты Threads помечены как нерабочие. Это значит, что Meta аннулировала их сессии.
@@ -1538,6 +1546,7 @@ async function renderDashboardPage(env: Env, db: Database, statsFlash = ""): Pro
           <button class="btn-admin btn-admin-primary" onclick="probeAllAccounts(this)">Проверить все сессии</button>
           <button class="btn-admin" onclick="refreshAllAccounts(this)">Автообновление всех куки (Keep-Alive)</button>
           <button class="btn-admin" onclick="resetStatuses(this)">Сбросить статусы в Alive</button>
+          ${deadCount ? `<button class="btn-admin btn-admin-danger" onclick="deleteDeadAccounts(this, ${deadCount})">Удалить нерабочие (${deadCount})</button>` : ""}
         </div>
       </div>
 
@@ -1993,6 +2002,18 @@ async function renderDashboardPage(env: Env, db: Database, statsFlash = ""): Pro
           if (btn) { btn.disabled = false; btn.innerText = orig; }
           showToast('Ошибка сброса: ' + err, 5000);
         });
+    }
+
+    function deleteDeadAccounts(btn, n) {
+      if (!confirm('Удалить ' + n + ' нерабочих аккаунтов (статус «Ошибка»)? Живые не затрагиваются. Cookies восстановить будет нельзя.')) return;
+      btn.disabled = true;
+      fetch('/admin/api/account/delete-dead', { method: 'POST' })
+        .then(readJson)
+        .then(function(data) {
+          showToast('Удалено: ' + data.deleted + (data.names && data.names.length ? ' (' + data.names.join(', ') + ')' : ''), 3000);
+          setTimeout(function() { window.location.reload(); }, 1200);
+        })
+        .catch(function(err) { btn.disabled = false; showToast('Ошибка: ' + err, 5000); });
     }
 
     function deleteAccount(name) {

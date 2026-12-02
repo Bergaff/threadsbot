@@ -1,4 +1,4 @@
-import { LIMITS, type Env, excludedIds } from "./config";
+import { LIMITS, cacheTtlMinutes, type Env, excludedIds } from "./config";
 import { percentile } from "./analytics";
 
 const now = () => new Date().toISOString();
@@ -191,7 +191,7 @@ export class Database {
     const row = await this.db.prepare("SELECT data,cached_at FROM cache WHERE username=? AND mode=? AND page=?").bind(username,mode,page).first<{data:string;cached_at:string}>();
     if (!row) return null;
     const age = Date.now() - new Date(row.cached_at).getTime();
-    if (age >= LIMITS.cacheMinutes * 60_000) return null;
+    if (age >= cacheTtlMinutes(mode) * 60_000) return null;
     try {
       const parsed = JSON.parse(row.data) as any;
       if (parsed && (parsed.notFound || parsed.status === "user_not_found")) {
@@ -273,6 +273,12 @@ export class Database {
     const res = await this.db.prepare(
       "SELECT name FROM threads_accounts WHERE enabled=1 AND is_alive=1 AND (updated_at IS NULL OR updated_at < ?) ORDER BY updated_at ASC LIMIT ?"
     ).bind(cutoff, Math.max(1, limit)).all<{ name: string }>();
+    return (res.results || []).map(r => String(r.name));
+  }
+
+  /** Имена нерабочих аккаунтов (is_alive=0) - для кнопки «Удалить нерабочие» (pr105) */
+  async deadAccountList(): Promise<string[]> {
+    const res = await this.db.prepare("SELECT name FROM threads_accounts WHERE is_alive=0 ORDER BY name").all<{ name: string }>();
     return (res.results || []).map(r => String(r.name));
   }
 
@@ -939,7 +945,7 @@ export class Database {
     }
   }
 
-  cleanup() { return this.db.batch([this.db.prepare("DELETE FROM request_log WHERE timestamp<?").bind(since(14*86_400_000)),this.db.prepare("DELETE FROM cache WHERE cached_at<? AND mode<>'web_profile'").bind(since(LIMITS.cacheMinutes*60_000)),this.db.prepare("DELETE FROM cache WHERE mode='web_profile' AND cached_at<?").bind(since(STALE_PROFILE_MS)),this.db.prepare("DELETE FROM bot_state WHERE updated_at<? AND state_key IN ('waiting_support','admin_reply','indexnow_lock','scrape_lock')").bind(since(7*86_400_000)),this.db.prepare("DELETE FROM processed_updates WHERE status='done' AND updated_at<?").bind(since(7*86_400_000)),this.db.prepare("DELETE FROM user_events WHERE user_id=0 AND timestamp<?").bind(since(30*86_400_000))]); }
+  cleanup() { return this.db.batch([this.db.prepare("DELETE FROM request_log WHERE timestamp<?").bind(since(14*86_400_000)),this.db.prepare("DELETE FROM cache WHERE cached_at<? AND mode<>'web_profile'").bind(since(Math.max(LIMITS.cacheMinutes,LIMITS.commentsCacheMinutes)*60_000)),this.db.prepare("DELETE FROM cache WHERE mode='web_profile' AND cached_at<?").bind(since(STALE_PROFILE_MS)),this.db.prepare("DELETE FROM bot_state WHERE updated_at<? AND state_key IN ('waiting_support','admin_reply','indexnow_lock','scrape_lock')").bind(since(7*86_400_000)),this.db.prepare("DELETE FROM processed_updates WHERE status='done' AND updated_at<?").bind(since(7*86_400_000)),this.db.prepare("DELETE FROM user_events WHERE user_id=0 AND timestamp<?").bind(since(30*86_400_000))]); }
 }
 
 export interface Dist { count: number; median: number; p95: number; max: number }
