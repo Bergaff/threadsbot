@@ -3,7 +3,7 @@ import { _resetHttpFirstHealth, fetchProfileWithPosts, httpFirstEnabled, httpFir
 import { cacheTtlMinutes, LIMITS } from "../src/config";
 
 /** Публичная страница профиля: метаданные + встроенный JSON ленты (как отдаёт Threads краулерам) */
-function profileHtml(user: string, n: number, opts: { otherAuthor?: boolean } = {}) {
+function profileHtml(user: string, n: number, opts: { otherAuthor?: boolean; end?: boolean } = {}) {
   const post = (i: number, author = user) => ({
     post: {
       code: `C${i}xx`, pk: `${i}`, user: { username: author, profile_pic_url: "https://cdn.example/a.jpg" },
@@ -13,7 +13,7 @@ function profileHtml(user: string, n: number, opts: { otherAuthor?: boolean } = 
   });
   const edges = Array.from({ length: n }, (_, i) => ({ node: { thread_items: [post(i + 1)] } }));
   if (opts.otherAuthor) edges.push({ node: { thread_items: [post(99, "stranger")] } });
-  const json = { require: [["ScheduledServerJS", "handle", null, [{ __bbox: { result: { data: { mediaData: { edges, page_info: { has_next_page: true, end_cursor: "abc" } } } } } }]]] };
+  const json = { require: [["ScheduledServerJS", "handle", null, [{ __bbox: { result: { data: { mediaData: { edges, page_info: { has_next_page: !opts.end, end_cursor: "abc" } } } } } }]]] };
   return `<!DOCTYPE html><html><head><title>Mark Zuckerberg (@${user}) • Threads</title>
 <meta property="og:title" content="Mark Zuckerberg (@${user}) • Threads, Say more">
 <meta property="og:image" content="https://cdn.example/avatar.jpg"></head><body>
@@ -65,6 +65,25 @@ describe("pr105: профиль сначала без браузера", () => {
     expect(a.data?.partial).toBe(true); // только финальный фолбэк
     const b = await fetchProfileWithPosts(env(), "zuck", 20, { browserOnly: true });
     expect(b.data?.partial).toBe(true);
+  });
+});
+
+describe("pr106: «Загрузить ещё» после загрузки без браузера", () => {
+  it("гостевая страница пишет has_next_page=false - конец ленты НЕ отмечаем", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(profileHtml("zuck", 13, { end: true }), { status: 200 })));
+    const r = await fetchProfileWithPosts(env(), "zuck", 20);
+    expect(r.data?.source).toBe("http");
+    expect(r.data?.posts.length).toBe(13);
+    expect(r.data?.endReached).toBeUndefined();
+  });
+  it("страница профиля: копия без браузера с endReached не прячет кнопку", async () => {
+    const { renderProfilePage } = await import("../src/web");
+    const profile = { username: "zuck", displayName: "Z", bio: "", avatar: "", followers: "", verified: false };
+    const posts = [{ id: "C1xx", text: "post", has_image: false, has_video: false, postUrl: "/@zuck/post/C1xx" }];
+    const http = await renderProfilePage({} as any, "zuck", { profile, posts, source: "http", endReached: true } as any, null, "ru").text();
+    expect(http).toContain("var moreExhausted = false;");
+    const browser = await renderProfilePage({} as any, "zuck", { profile, posts, source: "browser", endReached: true } as any, null, "ru").text();
+    expect(browser).toContain("var moreExhausted = true;");
   });
 });
 

@@ -1672,7 +1672,9 @@ async function tryHttpFirst(env: Env, username: string, amount: number): Promise
   if (pub.exists === true && pub.profile && httpFirstEnough(feed.length, amount)) {
     httpFirstHealth.fails = 0;
     await logSystem(env, "info", "scraper", `Успешно загружен профиль @${username}: ${Math.min(feed.length, amount)} постов без браузера (публичная страница, ${Date.now() - t0} мс)`);
-    return { data: { profile: pub.profile, posts: feed.slice(0, Math.max(amount, 20)), source: "http", endReached: pub.feedEnd === true && feed.length < amount }, pub };
+    return { data: { profile: pub.profile, posts: feed.slice(0, Math.max(amount, 20)), source: "http" }, pub };
+    // endReached не ставим (pr106): гостевая страница Threads отдаёт только первую порцию ленты и пишет
+    // has_next_page=false даже у авторов с сотнями постов. Из-за этого пропадала «Загрузить ещё».
   }
   // Профиль существует, но постов мало (новый/пустой автор) - это не поломка, счётчик не трогаем
   if (pub.exists !== true || !pub.profile) {

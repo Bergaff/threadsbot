@@ -940,7 +940,9 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         }
         // Конец ленты отмечаем ТОЛЬКО если его подтвердил сам Threads (has_next_page=false).
         // Старый флаг exhaustedAt (pr63) ставился по косвенным признакам и игнорируется.
-        if (have >= MORE_POSTS_MAX || (cachedOk?.endReachedAt && Number(cachedOk.endReachedAt) >= have) || (cachedOk?.endReached === true && basePosts.length <= have)) {
+        // Конец ленты из копии, собранной без браузера (source=http), не считается (pr106)
+        const endTrusted = cachedOk?.source !== "http";
+        if (have >= MORE_POSTS_MAX || (endTrusted && cachedOk?.endReachedAt && Number(cachedOk.endReachedAt) >= have) || (endTrusted && cachedOk?.endReached === true && basePosts.length <= have)) {
           return Response.json({ ok: true, cached: true, profile: cachedOk?.profile || null, posts: basePosts, hasMore: false }, { headers: noStore });
         }
 
