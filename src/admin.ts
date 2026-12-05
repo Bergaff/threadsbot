@@ -5,6 +5,8 @@ import { diagnoseAccountCookies, normalizeCookiesJson } from "./cookies";
 import { probeAccount, refreshAccountCookies, resetAccountStatuses } from "./threads";
 import { clearStatsAccess, setStatsAccess, statsAccessInfo } from "./statsPage";
 import { getMaintenance, parseMode, setMaintenanceMode, type MaintenanceState } from "./maintenance";
+import { createRollyPayment, makeOrderId, setRollyCallbackUrl } from "./rollypay";
+import { ADS_MAX_RUB, ADS_MIN_RUB, ADS_PATH } from "./adsPay";
 import { indexNowKey, parseIndexNowResult, siteHost, submitIndexNow, type IndexNowResult } from "./indexnow";
 
 function esc(value: unknown): string {
@@ -299,6 +301,31 @@ export async function handleAdminRoute(request: Request, env: Env): Promise<Resp
     const names = await db.deadAccountList();
     for (const n of names) await db.accountDelete(n);
     return Response.json({ ok: true, deleted: names.length, names });
+  }
+
+  // pr108: RollyPay - прописать адрес вебхуков в кассе через API (без личного кабинета)
+  if (path === "/admin/api/rollypay/callback" && request.method === "POST") {
+    const site = (env.SITE_URL || url.origin).replace(/\/+$/, "");
+    const callbackUrl = `${site}/api/payment/rollypay`;
+    const r = await setRollyCallbackUrl(env, callbackUrl);
+    return Response.json({ ...r, callbackUrl }, { status: r.ok ? 200 : 502 });
+  }
+
+  // pr108: RollyPay - тестовый (sandbox) платёж: проверка ключа, страницы оплаты и вебхука без реальных денег
+  if (path === "/admin/api/rollypay/test" && request.method === "POST") {
+    const kind = url.searchParams.get("kind") === "ads" ? "ads" : "don";
+    const site = (env.SITE_URL || url.origin).replace(/\/+$/, "");
+    const amount = kind === "ads" ? 1000 : 100;
+    const r = await createRollyPayment(env, {
+      amount,
+      orderId: makeOrderId(kind, amount),
+      description: kind === "ads" ? "Реклама на threadsviewer.online: тест из админки" : "Добровольное пожертвование Threads Viewer (тест)",
+      successUrl: kind === "ads" ? `${site}${ADS_PATH}/thanks?amount=${amount}` : `${site}/donate/thanks?amount=${amount}`,
+      failUrl: kind === "ads" ? `${site}${ADS_PATH}/fail?amount=${amount}` : `${site}/donate/fail?amount=${amount}`,
+      metadata: kind === "ads" ? { kind: "ads", for: "тест из админки", contact: "admin" } : { kind: "donation", lang: "ru" },
+      test: true,
+    });
+    return Response.json(r, { status: r.ok ? 200 : 502 });
   }
 
   // Admin API Action: Reset all statuses
@@ -1024,7 +1051,7 @@ export function renderRollySection(env: Env, rows: Array<{ data: string; ts: str
             <td style="white-space:nowrap;">${esc(time(x.ts))}</td>
             <td style="white-space:nowrap;">${esc(label[x.s] || x.s)}${x.t ? ` <span style="color:#fbbf24;">ТЕСТ</span>` : ""}</td>
             <td style="white-space:nowrap;">${esc(x.a)} ${esc(x.c)}</td>
-            <td>${x.k === "don" ? "пожертвование" : x.k === "sub" ? "подписка" : "-"}</td>
+            <td>${x.k === "don" ? "пожертвование" : x.k === "sub" ? "подписка" : x.k === "ads" ? "реклама" : "-"}</td>
             <td style="font-size:0.72rem;color:#888;word-break:break-all;">${esc(x.o)}</td>
           </tr>`).join("")}</tbody>
       </table></div>
@@ -1039,7 +1066,50 @@ export function renderRollySection(env: Env, rows: Array<{ data: string; ts: str
         Режим: ${test ? `<span style="color:#fbbf24;">тестовый (sandbox), реальные деньги не списываются</span>` : "боевой"}<br>
         Адрес для вебхуков в кабинете RollyPay: <code>${esc(site)}/api/payment/rollypay</code>
       </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+        <button type="button" class="btn-admin" onclick="rollyAction(this, 'callback')"${keyOk ? "" : " disabled"}>Прописать адрес вебхуков в кассе</button>
+        <button type="button" class="btn-admin" onclick="rollyAction(this, 'test', 'don')"${keyOk ? "" : " disabled"}>Тестовый платёж: пожертвование 100 ₽</button>
+        <button type="button" class="btn-admin" onclick="rollyAction(this, 'test', 'ads')"${keyOk ? "" : " disabled"}>Тестовый платёж: реклама 1000 ₽</button>
+      </div>
+      <div style="font-size:0.76rem;color:#888;margin:-4px 0 12px;">Тестовые платежи - без реальных денег: на странице оплаты будет кнопка «Симулировать успешную оплату», после неё в боте придёт уведомление с пометкой [ТЕСТ], а в таблице ниже появится строка «ТЕСТ».</div>
+      <div style="border-top:1px solid #2a2a2a;padding-top:12px;margin-bottom:12px;">
+        <div style="font-weight:700;font-size:0.86rem;margin-bottom:6px;">Ссылка на оплату рекламы (скрытая страница, на сайте ссылок нет)</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <input id="adsLinkAmount" type="number" min="${ADS_MIN_RUB}" max="${ADS_MAX_RUB}" step="1" placeholder="Сумма, ₽" style="width:120px;padding:8px;">
+          <input id="adsLinkFor" type="text" maxlength="120" placeholder="За что (например: баннер 7 дней)" style="flex:1;min-width:200px;padding:8px;">
+          <label style="font-size:0.8rem;"><input id="adsLinkEn" type="checkbox"> EN</label>
+          <button type="button" class="btn-admin" onclick="makeAdsLink()">Сделать ссылку</button>
+        </div>
+        <input id="adsLinkOut" type="text" readonly onclick="this.select()" placeholder="${esc(site)}${ADS_PATH}?amount=..." style="width:100%;margin-top:8px;padding:8px;box-sizing:border-box;">
+      </div>
       ${body}
+      <script>
+        function rollyAction(btn, action, kind) {
+          btn.disabled = true;
+          var w = action === 'test' ? window.open('about:blank', '_blank') : null;
+          fetch('/admin/api/rollypay/' + action + (kind ? '?kind=' + kind : ''), { method: 'POST' })
+            .then(function(r) { return r.json(); })
+            .then(function(d) {
+              btn.disabled = false;
+              if (action === 'test') {
+                if (d.ok && d.payUrl) { if (w) w.location.href = d.payUrl; else window.open(d.payUrl, '_blank'); showToast('Тестовый платёж создан, ключ работает', 3000); }
+                else { if (w) w.close(); showToast('Ошибка RollyPay: ' + (d.error || 'нет ответа'), 8000); }
+              } else {
+                showToast(d.ok ? ('Адрес вебхуков прописан: ' + d.callbackUrl) : ('Не получилось: ' + (d.error || 'нет ответа') + '. Укажите адрес в кабинете RollyPay вручную.'), 8000);
+              }
+            })
+            .catch(function(e) { btn.disabled = false; if (w) w.close(); showToast('Ошибка: ' + e, 6000); });
+        }
+        function makeAdsLink() {
+          var a = Math.round(Number(document.getElementById('adsLinkAmount').value || 0));
+          if (!(a >= ${ADS_MIN_RUB} && a <= ${ADS_MAX_RUB})) { showToast('Сумма от ${ADS_MIN_RUB} до ${ADS_MAX_RUB} ₽', 3000); return; }
+          var f = (document.getElementById('adsLinkFor').value || '').trim();
+          var link = '${esc(site)}${ADS_PATH}?amount=' + a + (f ? '&for=' + encodeURIComponent(f) : '') + (document.getElementById('adsLinkEn').checked ? '&lang=en' : '');
+          var out = document.getElementById('adsLinkOut');
+          out.value = link; out.select();
+          if (navigator.clipboard) navigator.clipboard.writeText(link).then(function() { showToast('Ссылка скопирована', 2000); }).catch(function() {});
+        }
+      </script>
     </section>`;
 }
 

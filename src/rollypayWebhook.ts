@@ -74,7 +74,12 @@ export async function handleRollyWebhook(request: Request, env: Env): Promise<Re
 
   const uid = parsed?.kind === "sub" ? parsed.uid : 0;
   const testTag = test ? " [ТЕСТ]" : "";
-  const what = parsed?.kind === "sub" ? `подписка ${parsed.days} дн. для ${parsed.uid}` : parsed?.kind === "don" ? "пожертвование с сайта" : `заказ ${orderId}`;
+  const meta = (ev.metadata && typeof ev.metadata === "object" ? ev.metadata : {}) as Record<string, unknown>;
+  const metaStr = (k: string) => String(meta[k] ?? "").replace(/[<>&]/g, " ").slice(0, 120);
+  const what = parsed?.kind === "sub" ? `подписка ${parsed.days} дн. для ${parsed.uid}`
+    : parsed?.kind === "don" ? "пожертвование с сайта"
+    : parsed?.kind === "ads" ? `📣 оплата рекламы${metaStr("for") ? `\nЗа что: ${metaStr("for")}` : ""}${metaStr("contact") ? `\nКонтакт: ${metaStr("contact")}` : ""}`
+    : `заказ ${orderId}`;
 
   // Выдача подписки (только для заказов sub-..., один раз на платёж)
   if (status === "paid" && parsed?.kind === "sub" && !rec.granted && (!test || rollypayTestMode(env))) {
@@ -95,6 +100,7 @@ export async function handleRollyWebhook(request: Request, env: Env): Promise<Re
   await db.setState(scope, "rollypay_payment", JSON.stringify(rec));
   await db.logEvent(uid, "rollypay", JSON.stringify({ p: paymentId, o: orderId, s: status, a: amount, c: currency, t: test ? 1 : 0, k: rec.kind })).catch(() => {});
   if (status === "paid" && rec.kind === "don" && !test) await db.logEvent(0, "donation", `card:${amount}`).catch(() => {});
+  if (status === "paid" && rec.kind === "ads" && !test) await db.logEvent(0, "ads_paid", JSON.stringify({ a: amount, f: metaStr("for"), c: metaStr("contact") })).catch(() => {});
 
   if (["paid", "refunded", "chargeback"].includes(status)) {
     await notifyAdmins(

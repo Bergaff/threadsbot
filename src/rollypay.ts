@@ -31,6 +31,8 @@ export interface RollyCreateInput {
   successUrl?: string;
   failUrl?: string;
   metadata?: Record<string, string | number | boolean>;
+  /** Тестовый (sandbox) платёж без реальных денег - для проверки из админки */
+  test?: boolean;
 }
 
 export interface RollyCreateResult {
@@ -71,15 +73,17 @@ function nonce(): string {
 }
 
 /** Уникальный order_id: тип-данные-время-случайный хвост (RollyPay требует уникальность). */
-export function makeOrderId(kind: "don" | "sub", ...parts: Array<string | number>): string {
+export function makeOrderId(kind: "don" | "sub" | "ads", ...parts: Array<string | number>): string {
   const rnd = Math.random().toString(36).slice(2, 8);
   return [kind, ...parts, Date.now().toString(36), rnd].join("-");
 }
 
-/** Разбор нашего order_id. don-<rub>-..., sub-<uid>-<days>-... */
-export function parseOrderId(orderId: string): { kind: "don"; rub: number } | { kind: "sub"; uid: number; days: number } | null {
+/** Разбор нашего order_id. don-<rub>-..., ads-<rub>-... (оплата рекламы, pr108), sub-<uid>-<days>-... */
+export function parseOrderId(orderId: string): { kind: "don"; rub: number } | { kind: "ads"; rub: number } | { kind: "sub"; uid: number; days: number } | null {
   const don = /^don-(\d+)-/.exec(orderId || "");
   if (don) return { kind: "don", rub: Number(don[1]) };
+  const ads = /^ads-(\d+)-/.exec(orderId || "");
+  if (ads) return { kind: "ads", rub: Number(ads[1]) };
   const sub = /^sub-(\d+)-(\d+)-/.exec(orderId || "");
   if (sub) return { kind: "sub", uid: Number(sub[1]), days: Number(sub[2]) };
   return null;
@@ -101,7 +105,7 @@ export async function createRollyPayment(env: Env, input: RollyCreateInput): Pro
   if (input.successUrl) body.success_redirect_url = input.successUrl;
   if (input.failUrl) body.fail_redirect_url = input.failUrl;
   if (input.metadata) body.metadata = input.metadata;
-  if (rollypayTestMode(env)) body.test = true;
+  if (input.test || rollypayTestMode(env)) body.test = true;
 
   let lastError = "нет ответа";
   let lastStatus = 0;
@@ -170,7 +174,7 @@ export interface RollyRecord {
   amount: number;
   currency: string;
   test: boolean;
-  kind: "don" | "sub" | "other";
+  kind: "don" | "sub" | "ads" | "other";
   /** Подписка уже выдана по этому платежу (защита от повторной выдачи) */
   granted?: boolean;
   first_at: string;
@@ -194,4 +198,39 @@ export function rollyStatusLabel(status: string): string {
 export function isPlanAmountOk(days: number, amount: number): boolean {
   const plan = planByDays(days);
   return Boolean(plan && amount + 0.001 >= plan.rub);
+}
+
+/**
+ * pr108: прописать адрес вебхуков в настройках кассы через API (PUT /api/v1/terminals/{id}),
+ * чтобы не заходить в личный кабинет. Нужен ROLLYPAY_TERMINAL_ID.
+ */
+export async function setRollyCallbackUrl(env: Env, callbackUrl: string): Promise<{ ok: boolean; error?: string; status?: number }> {
+  const apiKey = String(env.ROLLYPAY_API_KEY || "").trim();
+  const terminal = String(env.ROLLYPAY_TERMINAL_ID || "").trim();
+  if (!apiKey) return { ok: false, error: "нет ROLLYPAY_API_KEY" };
+  if (!terminal) return { ok: false, error: "нет ROLLYPAY_TERMINAL_ID" };
+  let lastError = "нет ответа";
+  let lastStatus = 0;
+  for (const base of bases(env)) {
+    let res: Response;
+    try {
+      res = await fetch(`${base}/api/v1/terminals/${encodeURIComponent(terminal)}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Accept: "application/json", "X-API-Key": apiKey, "X-Nonce": nonce() },
+        body: JSON.stringify({ callback_url: callbackUrl }),
+      });
+    } catch (e: any) {
+      lastError = `${base}: ${String(e?.message || e).slice(0, 120)}`;
+      continue;
+    }
+    lastStatus = res.status;
+    const text = await res.text().catch(() => "");
+    if (res.ok) return { ok: true, status: res.status };
+    let data: any = null;
+    try { data = JSON.parse(text); } catch { /* не JSON */ }
+    const msg = data ? String(data.error || data.message || data.detail || JSON.stringify(data)).slice(0, 200) : text.replace(/\s+/g, " ").slice(0, 120);
+    lastError = `${base.replace("https://", "")}: HTTP ${res.status} ${msg}`.trim();
+    if (data && res.status !== 404 && res.status !== 405 && res.status < 500) break;
+  }
+  return { ok: false, error: lastError, status: lastStatus };
 }

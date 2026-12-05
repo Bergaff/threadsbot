@@ -37,9 +37,12 @@ import {
   renderDonatePage,
   renderDonateCardStubPage,
   renderDonateResultPage,
+  renderAdsPayPage,
+  renderAdsPayResultPage,
 } from "./web";
 import { createRollyPayment, makeOrderId, rollypayConfigured } from "./rollypay";
 import { handleRollyWebhook } from "./rollypayWebhook";
+import { ADS_PATH, adsErrorText, cleanAdsField, parseAdsAmount } from "./adsPay";
 import { DEFAULT_DONATION, botDonateLink, donationByRub, planByDays } from "./plans";
 
 /** Сравнение секретов без утечки по времени. */
@@ -414,6 +417,41 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         headers: { Location: `/donate${q === "en" || q === "ru" ? `?lang=${q}` : ""}`, "cache-control": "public, max-age=3600" },
       });
     }
+    // ==========================================
+    // pr108: СКРЫТАЯ ОПЛАТА РЕКЛАМЫ (/ads/pay) - на сайте ссылок нет, ссылку отправляют рекламодателю вручную.
+    // ==========================================
+    if (lowerPath === ADS_PATH || lowerPath === `${ADS_PATH}/thanks` || lowerPath === `${ADS_PATH}/fail`) {
+      const form = request.method === "POST" ? await request.formData().catch(() => null) : null;
+      const param = (name: string) => String(form?.get(name) ?? url.searchParams.get(name) ?? "");
+      const adsLang = param("lang") === "en" ? "en" : "ru";
+      const amount = parseAdsAmount(param("amount"));
+      if (lowerPath !== ADS_PATH) {
+        return renderAdsPayResultPage(env, adsLang, url.origin, amount, lowerPath.endsWith("/thanks") ? "thanks" : "fail");
+      }
+      const purpose = cleanAdsField(param("for"), 120);
+      const contact = cleanAdsField(param("contact"), 64);
+      const cardReady = rollypayConfigured(env);
+      if (request.method !== "POST") return renderAdsPayPage(env, adsLang, url.origin, { amount, purpose, contact }, cardReady);
+      if (!amount) return renderAdsPayPage(env, adsLang, url.origin, { amount: null, purpose, contact, error: adsErrorText(adsLang, "amount") }, cardReady, 400);
+      if (!contact) return renderAdsPayPage(env, adsLang, url.origin, { amount, purpose, contact, error: adsErrorText(adsLang, "contact") }, cardReady, 400);
+      if (!cardReady) return renderAdsPayResultPage(env, adsLang, url.origin, amount, "error");
+      const site = (env.SITE_URL || url.origin).replace(/\/+$/, "");
+      const result = await createRollyPayment(env, {
+        amount,
+        orderId: makeOrderId("ads", amount),
+        description: `${adsLang === "en" ? "Advertising on threadsviewer.online" : "Реклама на threadsviewer.online"}${purpose ? `: ${purpose}` : ""}`,
+        successUrl: `${site}${ADS_PATH}/thanks?amount=${amount}&lang=${adsLang}`,
+        failUrl: `${site}${ADS_PATH}/fail?amount=${amount}&lang=${adsLang}`,
+        metadata: { kind: "ads", for: purpose, contact, lang: adsLang },
+      });
+      if (result.ok && result.payUrl) {
+        return new Response(null, { status: 303, headers: { Location: result.payUrl, "cache-control": "no-store" } });
+      }
+      console.error(`[RollyPay] Не удалось создать платёж за рекламу на ${amount} ₽: ${result.error}`);
+      await logSystem(env, "error", "payment", `RollyPay: не удалось создать платёж за рекламу на ${amount} ₽: ${result.error}`).catch(() => {});
+      return renderAdsPayResultPage(env, adsLang, url.origin, amount, "error");
+    }
+
     if (lowerPath === "/donate" || lowerPath === "/donate/confirm" || lowerPath === "/donate/thanks" || lowerPath === "/donate/fail") {
       // Форма оплаты отправляется POST-ом (создание платежа не должно срабатывать от GET-переходов и предзагрузки)
       const form = request.method === "POST" ? await request.formData().catch(() => null) : null;
