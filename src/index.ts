@@ -40,9 +40,9 @@ import {
   renderAdsPayPage,
   renderAdsPayResultPage,
 } from "./web";
-import { createRollyPayment, makeOrderId, rollypayConfigured } from "./rollypay";
+import { createRollyPayment, createRollyPaymentEur, makeOrderId, rollypayConfigured } from "./rollypay";
 import { handleRollyWebhook } from "./rollypayWebhook";
-import { ADS_PATH, adsErrorText, cleanAdsField, parseAdsAmount } from "./adsPay";
+import { ADS_PATH, adsErrorText, cleanAdsField, parseAdsAmount, parseAdsCur } from "./adsPay";
 import { DEFAULT_DONATION, botDonateLink, donationByRub, planByDays } from "./plans";
 
 /** Сравнение секретов без утечки по времени. */
@@ -424,32 +424,38 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const form = request.method === "POST" ? await request.formData().catch(() => null) : null;
       const param = (name: string) => String(form?.get(name) ?? url.searchParams.get(name) ?? "");
       const adsLang = param("lang") === "en" ? "en" : "ru";
-      const amount = parseAdsAmount(param("amount"));
+      const cur = parseAdsCur(param("cur"));
+      const amount = parseAdsAmount(param("amount"), cur);
+      const curQ = cur === "eur" ? "&cur=eur" : "";
       if (lowerPath !== ADS_PATH) {
-        return renderAdsPayResultPage(env, adsLang, url.origin, amount, lowerPath.endsWith("/thanks") ? "thanks" : "fail");
+        return renderAdsPayResultPage(env, adsLang, url.origin, amount, lowerPath.endsWith("/thanks") ? "thanks" : "fail", cur);
       }
       const purpose = cleanAdsField(param("for"), 120);
       const contact = cleanAdsField(param("contact"), 64);
       const cardReady = rollypayConfigured(env);
-      if (request.method !== "POST") return renderAdsPayPage(env, adsLang, url.origin, { amount, purpose, contact }, cardReady);
-      if (!amount) return renderAdsPayPage(env, adsLang, url.origin, { amount: null, purpose, contact, error: adsErrorText(adsLang, "amount") }, cardReady, 400);
-      if (!contact) return renderAdsPayPage(env, adsLang, url.origin, { amount, purpose, contact, error: adsErrorText(adsLang, "contact") }, cardReady, 400);
-      if (!cardReady) return renderAdsPayResultPage(env, adsLang, url.origin, amount, "error");
+      if (request.method !== "POST") return renderAdsPayPage(env, adsLang, url.origin, { amount, cur, purpose, contact }, cardReady);
+      if (!amount) return renderAdsPayPage(env, adsLang, url.origin, { amount: null, cur, purpose, contact, error: adsErrorText(adsLang, "amount", cur) }, cardReady, 400);
+      if (!contact) return renderAdsPayPage(env, adsLang, url.origin, { amount, cur, purpose, contact, error: adsErrorText(adsLang, "contact") }, cardReady, 400);
+      if (!cardReady) return renderAdsPayResultPage(env, adsLang, url.origin, amount, "error", cur);
       const site = (env.SITE_URL || url.origin).replace(/\/+$/, "");
-      const result = await createRollyPayment(env, {
+      const adsInput = {
         amount,
         orderId: makeOrderId("ads", amount),
         description: `${adsLang === "en" ? "Advertising on threadsviewer.online" : "Реклама на threadsviewer.online"}${purpose ? `: ${purpose}` : ""}`,
-        successUrl: `${site}${ADS_PATH}/thanks?amount=${amount}&lang=${adsLang}`,
-        failUrl: `${site}${ADS_PATH}/fail?amount=${amount}&lang=${adsLang}`,
-        metadata: { kind: "ads", for: purpose, contact, lang: adsLang },
-      });
+        successUrl: `${site}${ADS_PATH}/thanks?amount=${amount}&lang=${adsLang}${curQ}`,
+        failUrl: `${site}${ADS_PATH}/fail?amount=${amount}&lang=${adsLang}${curQ}`,
+        metadata: { kind: "ads", for: purpose, contact, lang: adsLang } as Record<string, string>,
+      };
+      // pr110: в евро - только иностранная карта; для рекламы без молчаливого перехода в рубли (сумма согласована в евро)
+      const result = cur === "eur"
+        ? await createRollyPayment(env, { ...adsInput, currency: "EUR", method: "intl_card" })
+        : await createRollyPayment(env, adsInput);
       if (result.ok && result.payUrl) {
         return new Response(null, { status: 303, headers: { Location: result.payUrl, "cache-control": "no-store" } });
       }
-      console.error(`[RollyPay] Не удалось создать платёж за рекламу на ${amount} ₽: ${result.error}`);
-      await logSystem(env, "error", "payment", `RollyPay: не удалось создать платёж за рекламу на ${amount} ₽: ${result.error}`).catch(() => {});
-      return renderAdsPayResultPage(env, adsLang, url.origin, amount, "error");
+      console.error(`[RollyPay] Не удалось создать платёж за рекламу на ${amount} ${cur}: ${result.error}`);
+      await logSystem(env, "error", "payment", `RollyPay: не удалось создать платёж за рекламу на ${amount} ${cur}: ${result.error}`).catch(() => {});
+      return renderAdsPayResultPage(env, adsLang, url.origin, amount, "error", cur);
     }
 
     if (lowerPath === "/donate" || lowerPath === "/donate/confirm" || lowerPath === "/donate/thanks" || lowerPath === "/donate/fail") {
@@ -458,7 +464,9 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const param = (name: string) => String(form?.get(name) ?? url.searchParams.get(name) ?? "");
       const q = param("lang");
       const shopLang = q === "en" ? "en" : (q === "ru" ? "ru" : detectLanguage(request));
-      const donation = donationByRub(param("amount")) || donationByRub(DEFAULT_DONATION)!;
+      let donation = donationByRub(param("amount")) || donationByRub(DEFAULT_DONATION)!;
+      // pr110: в английской версии суммы в евро; 50 ₽ меньше минимума 1 EUR - берём сумму по умолчанию
+      if (shopLang === "en" && !donation.eur) donation = donationByRub(DEFAULT_DONATION)!;
       if (lowerPath === "/donate/thanks" || lowerPath === "/donate/fail") {
         return renderDonateResultPage(env, shopLang, url.origin, donation, lowerPath === "/donate/thanks" ? "thanks" : "fail");
       }
@@ -475,14 +483,21 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           return new Response(null, { status: 303, headers: { Location: `/donate?amount=${donation.rub}&lang=${shopLang}`, "cache-control": "no-store" } });
         }
         const site = (env.SITE_URL || url.origin).replace(/\/+$/, "");
-        const result = await createRollyPayment(env, {
+        const donInput = {
           amount: donation.rub,
           orderId: makeOrderId("don", donation.rub),
           description: shopLang === "en" ? "Voluntary donation to Threads Viewer" : "Добровольное пожертвование Threads Viewer",
           successUrl: `${site}/donate/thanks?amount=${donation.rub}&lang=${shopLang}`,
           failUrl: `${site}/donate/fail?amount=${donation.rub}&lang=${shopLang}`,
-          metadata: { kind: "donation", lang: shopLang },
-        });
+          metadata: { kind: "donation", lang: shopLang } as Record<string, string>,
+        };
+        // pr110: англоязычным - иностранная карта в евро (если способ не подключён - рубли с выбором на форме)
+        const result = shopLang === "en" && donation.eur
+          ? await createRollyPaymentEur(env, { ...donInput, amount: donation.eur, rubFallback: donation.rub })
+          : await createRollyPayment(env, donInput);
+        if ((result as any).fallback) {
+          await logSystem(env, "warn", "payment", `RollyPay: оплата в EUR (intl_card) не создана, ушли в рубли: ${(result as any).eurError}`).catch(() => {});
+        }
         if (result.ok && result.payUrl) {
           return new Response(null, { status: 303, headers: { Location: result.payUrl, "cache-control": "no-store" } });
         }

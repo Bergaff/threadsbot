@@ -8,7 +8,7 @@
  * - Оплата картой/СБП - касса RollyPay (src/rollypay.ts); без ключа кассы - заглушка. Stars и USDT - через бота.
  */
 import { ADS_CONTACT_URL } from "./rtb";
-import { DONATIONS, botDonateLink, donationPrice, type Donation, type PayMethod } from "./plans";
+import { donationsFor, botDonateLink, donationPrice, type Donation, type PayMethod } from "./plans";
 
 type Lang = "ru" | "en";
 
@@ -108,8 +108,8 @@ const D = {
     note: "A donation is voluntary and unlocks nothing: every feature of the site is free for everyone. It is simply your thank-you.",
     amount: "Amount",
     method: "Method",
-    card: "Bank card",
-    cardDesc: "Visa, Mastercard, MIR · payment service RollyPay",
+    card: "Bank card (EUR)",
+    cardDesc: "International Visa / Mastercard, charged in euros · payment service RollyPay",
     stars: "Telegram Stars",
     starsDesc: (n: number) => `${n} ⭐ · opens the Telegram bot`,
     crypto: "Crypto (USDT)",
@@ -140,7 +140,7 @@ export function renderDonateBody(lang: Lang, selected: Donation): string {
       <input type="hidden" name="lang" value="${lang}">
       <input type="hidden" name="amount" value="${selected.rub}">
       <h2>${esc(t.amount)}</h2>
-      <div class="donate-amounts">${DONATIONS.map((d) => `<a href="/donate?amount=${d.rub}&amp;lang=${lang}" rel="nofollow" class="${d.rub === selected.rub ? "on" : ""}">${esc(donationPrice(d, lang))}</a>`).join("")}</div>
+      <div class="donate-amounts">${donationsFor(lang).map((d) => `<a href="/donate?amount=${d.rub}&amp;lang=${lang}" rel="nofollow" class="${d.rub === selected.rub ? "on" : ""}">${esc(donationPrice(d, lang))}</a>`).join("")}</div>
       <h2>${esc(t.method)}</h2>
       ${method("card", t.card, t.cardDesc, true)}
       ${method("stars", t.stars, t.starsDesc(selected.stars))}

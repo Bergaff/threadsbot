@@ -158,4 +158,54 @@ describe("pr108: скрытая оплата рекламы /ads/pay", () => {
     expect(html).toContain("Ссылка на оплату рекламы");
     expect(html).toContain(">реклама<");
   });
+
+  it("pr110: реклама в евро - intl_card + EUR, лимиты 5..3000", async () => {
+    const { env } = makeEnv({ ROLLYPAY_API_KEY: "k" });
+    const page = await (await worker.fetch(new Request("https://threadsviewer.online/ads/pay?amount=200&cur=eur&lang=en"), env as any, ctx)).text();
+    expect(page).toContain("Amount, EUR");
+    expect(page).toContain('name="cur" value="eur"');
+    const { calls } = stubFetch(() => Response.json({ payment_id: "pay_e", pay_url: "https://pay.rollypay.io/pay/tok_e" }));
+    const res = await worker.fetch(post("lang=en&cur=eur&amount=200&contact=@brand"), env as any, ctx);
+    expect(res.status).toBe(303);
+    const body = JSON.parse(String(calls[0].init.body));
+    expect(body).toMatchObject({ amount: "200.00", payment_currency: "EUR", payment_method: "intl_card" });
+    expect(body.success_redirect_url).toContain("cur=eur");
+    const bad = await worker.fetch(post("cur=eur&amount=4000&contact=@b"), env as any, ctx);
+    expect(bad.status).toBe(400);
+  });
+});
+
+describe("pr110: пожертвования для англоязычных в евро", () => {
+  it("английская страница: €1/€3/€5, без 50 ₽; русская без изменений", async () => {
+    const { env } = makeEnv({ ROLLYPAY_API_KEY: "k" });
+    const en = await (await worker.fetch(new Request("https://threadsviewer.online/donate?lang=en"), env as any, ctx)).text();
+    expect(en).toContain(">€1<");
+    expect(en).toContain(">€5<");
+    expect(en).not.toContain("amount=50&");
+    expect(en).toContain("charged in euros");
+    const ru = await (await worker.fetch(new Request("https://threadsviewer.online/donate?lang=ru"), env as any, ctx)).text();
+    expect(ru).toContain(">50 ₽<");
+    expect(ru).not.toContain("€");
+  });
+
+  it("карта на английском: EUR + intl_card; если касса отказала - тот же платёж в рублях", async () => {
+    const { env } = makeEnv({ ROLLYPAY_API_KEY: "k" });
+    const form = () => new Request("https://threadsviewer.online/donate/confirm", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "lang=en&amount=300&method=card" });
+    let { calls } = stubFetch(() => Response.json({ payment_id: "p1", pay_url: "https://pay.rollypay.io/pay/t1" }));
+    let res = await worker.fetch(form(), env as any, ctx);
+    expect(res.status).toBe(303);
+    expect(JSON.parse(String(calls[0].init.body))).toMatchObject({ amount: "3.00", payment_currency: "EUR", payment_method: "intl_card" });
+    vi.unstubAllGlobals();
+    ({ calls } = stubFetch((_u, init) => {
+      const b = JSON.parse(String(init.body));
+      return b.payment_currency === "EUR"
+        ? Response.json({ error: "payment method not available" }, { status: 400 })
+        : Response.json({ payment_id: "p2", pay_url: "https://pay.rollypay.io/pay/t2" });
+    }));
+    res = await worker.fetch(form(), env as any, ctx);
+    expect(res.headers.get("location")).toBe("https://pay.rollypay.io/pay/t2");
+    const last = JSON.parse(String(calls[calls.length - 1].init.body));
+    expect(last).toMatchObject({ amount: "300.00", payment_currency: "RUB" });
+    expect(last.payment_method).toBeUndefined();
+  });
 });

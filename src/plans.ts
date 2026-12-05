@@ -87,14 +87,20 @@ export function parseBuyPayload(payload: string): { plan: Plan; method: "stars" 
 // Добровольные пожертвования (сайт). Ничего не открывают: сайт бесплатный для всех.
 // Фиксированные суммы, чтобы ссылки в бота нельзя было подделать на произвольную сумму.
 // ---------------------------------------------------------------------------
-export interface Donation { rub: number; usd: number; stars: number }
+/** eur - сумма картой для англоязычных (pr110): иностранные карты через RollyPay intl_card, только EUR, минимум 1 EUR. */
+export interface Donation { rub: number; usd: number; stars: number; eur?: number }
 
 export const DONATIONS: readonly Donation[] = [
   { rub: 50, usd: 0.5, stars: 30 },
-  { rub: 100, usd: 1, stars: 60 },
-  { rub: 300, usd: 3, stars: 175 },
-  { rub: 500, usd: 5, stars: 300 },
+  { rub: 100, usd: 1, stars: 60, eur: 1 },
+  { rub: 300, usd: 3, stars: 175, eur: 3 },
+  { rub: 500, usd: 5, stars: 300, eur: 5 },
 ] as const;
+
+/** Суммы, которые показываем на странице: в английской версии - только те, что есть в евро (50 ₽ меньше минимума 1 EUR). */
+export function donationsFor(lang: "ru" | "en"): readonly Donation[] {
+  return lang === "en" ? DONATIONS.filter((d) => d.eur) : DONATIONS;
+}
 
 export const DEFAULT_DONATION = 100;
 
@@ -103,7 +109,8 @@ export function donationByRub(rub: number | string | null | undefined): Donation
 }
 
 export function donationPrice(d: Donation, lang: "ru" | "en"): string {
-  return lang === "en" ? `$${d.usd % 1 ? d.usd.toFixed(2) : d.usd}` : `${d.rub} ₽`;
+  if (lang === "en") return d.eur ? `€${d.eur}` : `$${d.usd % 1 ? d.usd.toFixed(2) : d.usd}`;
+  return `${d.rub} ₽`;
 }
 
 /** Deep-link в бота на пожертвование: бот выставит счёт на эту сумму. */

@@ -99,7 +99,7 @@ export async function handleRollyWebhook(request: Request, env: Env): Promise<Re
 
   await db.setState(scope, "rollypay_payment", JSON.stringify(rec));
   await db.logEvent(uid, "rollypay", JSON.stringify({ p: paymentId, o: orderId, s: status, a: amount, c: currency, t: test ? 1 : 0, k: rec.kind })).catch(() => {});
-  if (status === "paid" && rec.kind === "don" && !test) await db.logEvent(0, "donation", `card:${amount}`).catch(() => {});
+  if (status === "paid" && rec.kind === "don" && !test) await db.logEvent(0, "donation", `card:${amount}${currency !== "RUB" ? ` ${currency}` : ""}`).catch(() => {});
   if (status === "paid" && rec.kind === "ads" && !test) await db.logEvent(0, "ads_paid", JSON.stringify({ a: amount, f: metaStr("for"), c: metaStr("contact") })).catch(() => {});
 
   if (["paid", "refunded", "chargeback"].includes(status)) {

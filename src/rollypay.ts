@@ -33,6 +33,10 @@ export interface RollyCreateInput {
   metadata?: Record<string, string | number | boolean>;
   /** Тестовый (sandbox) платёж без реальных денег - для проверки из админки */
   test?: boolean;
+  /** pr110: EUR - только вместе с method "intl_card" (иностранные карты). По умолчанию RUB. */
+  currency?: "RUB" | "EUR";
+  /** Способ оплаты (sbp, card, intl_card...). Не задан - выбор на платёжной форме. */
+  method?: string;
 }
 
 export interface RollyCreateResult {
@@ -95,9 +99,10 @@ export async function createRollyPayment(env: Env, input: RollyCreateInput): Pro
   if (!apiKey) return { ok: false, error: "Касса RollyPay не настроена (нет ROLLYPAY_API_KEY)" };
   const body: Record<string, unknown> = {
     amount: input.amount.toFixed(2),
-    payment_currency: "RUB",
+    payment_currency: input.currency || "RUB",
     order_id: input.orderId,
   };
+  if (input.method) body.payment_method = input.method;
   const terminal = String(env.ROLLYPAY_TERMINAL_ID || "").trim();
   if (terminal) body.terminal_id = terminal;
   if (input.description) body.description = input.description.slice(0, 200);
@@ -233,4 +238,17 @@ export async function setRollyCallbackUrl(env: Env, callbackUrl: string): Promis
     if (data && res.status !== 404 && res.status !== 405 && res.status < 500) break;
   }
   return { ok: false, error: lastError, status: lastStatus };
+}
+
+/**
+ * pr110: оплата иностранной картой в евро (payment_method intl_card, payment_currency EUR).
+ * Если касса отказала (способ не подключён и т.п.) - тот же платёж в рублях с выбором способа на форме:
+ * RollyPay сам пересчитает, а покупатель не увидит ошибку.
+ */
+export async function createRollyPaymentEur(env: Env, input: RollyCreateInput & { rubFallback: number }): Promise<RollyCreateResult & { fallback?: boolean; eurError?: string }> {
+  const { rubFallback, ...rest } = input;
+  const eur = await createRollyPayment(env, { ...rest, currency: "EUR", method: "intl_card" });
+  if (eur.ok) return eur;
+  const rub = await createRollyPayment(env, { ...rest, amount: rubFallback, currency: "RUB", method: undefined, orderId: rest.orderId + "r" });
+  return { ...rub, fallback: true, eurError: eur.error };
 }

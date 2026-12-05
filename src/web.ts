@@ -1,7 +1,7 @@
 import { hasReplies, parseCount, postCodeOf } from "./postCode";
 import type { Env } from "./config";
 import { ADS_CONTACT_URL, RTB_CSS, rtbEnabled, rtbHead, rtbMainSlot, rtbRails } from "./rtb";
-import { ADS_PAY_CSS, ADS_PATH, renderAdsPayBody, renderAdsPayResultBody, type AdsPayForm } from "./adsPay";
+import { ADS_PAY_CSS, ADS_PATH, renderAdsPayBody, renderAdsPayResultBody, type AdsCur, type AdsPayForm } from "./adsPay";
 import { DONATE_CSS, renderAdPlaceholder, renderDonateBody, renderDonateCardStubBody, renderDonateResultBody } from "./donate";
 import type { Donation } from "./plans";
 import type { Comment, Post, ProfileData } from "./threads";
@@ -1961,7 +1961,7 @@ export function renderHomePage(
   const t = I18N[lang];
   const tgUser = getBotUsername(env);
   const homeCanonical = `${origin}/${lang === 'en' ? 'en/' : ''}`;
-  const ver = env.VERSION || "pr109-2026-12-04-no-jhpay-token";
+  const ver = env.VERSION || "pr110-2026-12-04-eur-cards";
 
   const html = `<!DOCTYPE html>
 <html lang="${lang}">
@@ -2579,9 +2579,9 @@ export function renderProfilePage(
   <link rel="alternate" hreflang="ru" href="${origin}/@${esc(cleanUser)}">
   <link rel="alternate" hreflang="en" href="${origin}/@${esc(cleanUser)}?lang=en">
   <link rel="alternate" hreflang="x-default" href="${origin}/@${esc(cleanUser)}">
-  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=${esc(env.VERSION || 'pr109-2026-12-04-no-jhpay-token')}">
-  <link rel="alternate icon" href="/favicon.ico?v=${esc(env.VERSION || 'pr109-2026-12-04-no-jhpay-token')}">
-  <link rel="apple-touch-icon" href="/favicon.svg?v=${esc(env.VERSION || 'pr109-2026-12-04-no-jhpay-token')}">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=${esc(env.VERSION || 'pr110-2026-12-04-eur-cards')}">
+  <link rel="alternate icon" href="/favicon.ico?v=${esc(env.VERSION || 'pr110-2026-12-04-eur-cards')}">
+  <link rel="apple-touch-icon" href="/favicon.svg?v=${esc(env.VERSION || 'pr110-2026-12-04-eur-cards')}">
   <meta property="og:site_name" content="Threads Viewer">
   <meta property="og:type" content="${targetPost ? 'article' : 'profile'}">
   <meta property="og:title" content="${esc(ogTitle)}">
@@ -3727,9 +3727,9 @@ export function renderNotFoundPage(lang: Lang = "ru", origin = "https://threadsv
   <meta name="mitgo-verification" content="29cab922-c980-4a1e-befe-778cda341cad">
   <meta name="octoclick-verification" content="606e95d69781b66aad762b85526bb4eb">
   <meta name="octoclick-verification" content="d5d73c85da6094ca132849a4fc7b3a67">
-  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=pr109-2026-12-04-no-jhpay-token">
-  <link rel="alternate icon" href="/favicon.ico?v=pr109-2026-12-04-no-jhpay-token">
-  <link rel="apple-touch-icon" href="/favicon.svg?v=pr109-2026-12-04-no-jhpay-token">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=pr110-2026-12-04-eur-cards">
+  <link rel="alternate icon" href="/favicon.ico?v=pr110-2026-12-04-eur-cards">
+  <link rel="apple-touch-icon" href="/favicon.svg?v=pr110-2026-12-04-eur-cards">
   <script>
     (function(){
       var t = localStorage.getItem('threads_theme');
@@ -3976,7 +3976,7 @@ function renderShopShell(
   <meta property="og:title" content="${esc(opts.title)}">
   <meta property="og:description" content="${esc(opts.description)}">
   <meta property="og:type" content="website">
-  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=pr109-2026-12-04-no-jhpay-token">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=pr110-2026-12-04-eur-cards">
   <script>
     (function(){
       var t = localStorage.getItem("threads_theme");
@@ -4100,13 +4100,13 @@ export function renderAdsPayPage(env: Env, lang: Lang, origin: string, form: Ads
   return new Response(res.body, { status, headers: res.headers });
 }
 
-export function renderAdsPayResultPage(env: Env, lang: Lang, origin: string, amount: number | null, kind: "thanks" | "fail" | "error"): Response {
+export function renderAdsPayResultPage(env: Env, lang: Lang, origin: string, amount: number | null, kind: "thanks" | "fail" | "error", cur: AdsCur = "rub"): Response {
   const isEn = lang === "en";
   const res = renderShopShell(env, lang, {
     title: isEn ? "Advertising payment - Threads Viewer" : "Оплата рекламы - Threads Viewer",
     description: isEn ? "Advertising payment" : "Оплата рекламы",
     canonical: `${origin}${ADS_PATH}${isEn ? "?lang=en" : ""}`,
-    body: renderAdsPayResultBody(lang, amount, kind),
+    body: renderAdsPayResultBody(lang, amount, kind, cur),
     noindex: true,
     path: `${ADS_PATH}${amount ? `?amount=${amount}` : ""}`,
   });

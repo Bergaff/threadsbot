@@ -13,17 +13,27 @@ import { ADS_CONTACT_URL } from "./rtb";
 export const ADS_MIN_RUB = 100;
 export const ADS_MAX_RUB = 300_000;
 export const ADS_PATH = "/ads/pay";
+/** pr110: оплата рекламы в евро (иностранные карты, RollyPay intl_card) */
+export const ADS_MIN_EUR = 5;
+export const ADS_MAX_EUR = 3_000;
+export type AdsCur = "rub" | "eur";
+export function parseAdsCur(raw: unknown): AdsCur { return String(raw ?? "").toLowerCase() === "eur" ? "eur" : "rub"; }
+function limits(cur: AdsCur): [number, number] { return cur === "eur" ? [ADS_MIN_EUR, ADS_MAX_EUR] : [ADS_MIN_RUB, ADS_MAX_RUB]; }
+export function fmtAdsSum(n: number, cur: AdsCur, lang: Lang): string {
+  return cur === "eur" ? `€${n.toLocaleString("en-US")}` : `${n.toLocaleString(lang === "en" ? "en-US" : "ru-RU")} ${lang === "en" ? "RUB" : "₽"}`;
+}
 
 function esc(s: unknown): string {
   return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c] as string));
 }
 
-/** Сумма рекламы в рублях: целое число в пределах ADS_MIN_RUB..ADS_MAX_RUB, иначе null. */
-export function parseAdsAmount(raw: unknown): number | null {
+/** Сумма рекламы: целое число в пределах лимитов валюты (рубли 100..300 000, евро 5..3 000), иначе null. */
+export function parseAdsAmount(raw: unknown, cur: AdsCur = "rub"): number | null {
+  const [min, max] = limits(cur);
   const s = String(raw ?? "").replace(/[\s\u00a0]/g, "").replace(",", ".");
   if (!/^\d+(\.\d{1,2})?$/.test(s)) return null;
   const n = Math.round(Number(s));
-  if (!Number.isFinite(n) || n < ADS_MIN_RUB || n > ADS_MAX_RUB) return null;
+  if (!Number.isFinite(n) || n < min || n > max) return null;
   return n;
 }
 
@@ -34,6 +44,7 @@ export function cleanAdsField(raw: unknown, max: number): string {
 
 export interface AdsPayForm {
   amount: number | null;
+  cur?: AdsCur;
   purpose: string;
   contact: string;
   error?: string;
@@ -44,39 +55,44 @@ const T = {
     title: "Оплата рекламы",
     intro: "Оплата размещения рекламы на threadsviewer.online. Сумму и формат сначала согласуйте с нами в Telegram.",
     contactUs: "Связаться",
-    amount: "Сумма, ₽",
+    amount: (cur: AdsCur) => (cur === "eur" ? "Сумма, €" : "Сумма, ₽"),
     purpose: "За что",
     purposePh: "Например: баннер на главной, 7 дней",
     contact: "Ваш Telegram или другой контакт",
     contactPh: "@username",
     submit: "Перейти к оплате",
     secure: "Оплата картой или по СБП через платёжный сервис RollyPay. Данные карты на наш сайт не попадают.",
-    badAmount: (min: number, max: number) => `Укажите сумму от ${min} до ${max.toLocaleString("ru-RU")} ₽.`,
+    secureEur: "Оплата иностранной картой Visa / Mastercard в евро через платёжный сервис RollyPay. Данные карты на наш сайт не попадают.",
+    badAmount: (min: number, max: number, cur: AdsCur) => `Укажите сумму от ${min} до ${max.toLocaleString("ru-RU")} ${cur === "eur" ? "€" : "₽"}.`,
     noContact: "Укажите контакт, чтобы мы знали, чей это платёж.",
   },
   en: {
     title: "Pay for advertising",
     intro: "Payment for an ad placement on threadsviewer.online. Please agree on the price and format with us in Telegram first.",
     contactUs: "Contact us",
-    amount: "Amount, RUB",
+    amount: (cur: AdsCur) => (cur === "eur" ? "Amount, EUR" : "Amount, RUB"),
     purpose: "What for",
     purposePh: "E.g. banner on the home page, 7 days",
     contact: "Your Telegram or other contact",
     contactPh: "@username",
     submit: "Proceed to payment",
     secure: "Card or SBP payment via the RollyPay payment service. Card details never reach our site.",
-    badAmount: (min: number, max: number) => `Enter an amount from ${min} to ${max.toLocaleString("en-US")} RUB.`,
+    secureEur: "International Visa / Mastercard payment in euros via the RollyPay payment service. Card details never reach our site.",
+    badAmount: (min: number, max: number, cur: AdsCur) => `Enter an amount from ${min} to ${max.toLocaleString("en-US")} ${cur === "eur" ? "EUR" : "RUB"}.`,
     noContact: "Please leave a contact so we know whose payment it is.",
   },
 };
 
-export function adsErrorText(lang: Lang, kind: "amount" | "contact"): string {
+export function adsErrorText(lang: Lang, kind: "amount" | "contact", cur: AdsCur = "rub"): string {
   const t = T[lang === "en" ? "en" : "ru"];
-  return kind === "amount" ? t.badAmount(ADS_MIN_RUB, ADS_MAX_RUB) : t.noContact;
+  const [min, max] = limits(cur);
+  return kind === "amount" ? t.badAmount(min, max, cur) : t.noContact;
 }
 
 export function renderAdsPayBody(lang: Lang, form: AdsPayForm, cardReady: boolean): string {
   const t = T[lang === "en" ? "en" : "ru"];
+  const cur: AdsCur = form.cur || "rub";
+  const [min, max] = limits(cur);
   const stub = cardReady
     ? ""
     : `<p class="donate-note" style="border-left-color:#f59e0b;">${lang === "en" ? "Card payments are being connected. Please write to us in Telegram." : "Приём карт ещё подключается. Пока напишите нам в Telegram."}</p>`;
@@ -90,22 +106,23 @@ export function renderAdsPayBody(lang: Lang, form: AdsPayForm, cardReady: boolea
     </div>
     <form class="donate-box" method="POST" action="${ADS_PATH}">
       <input type="hidden" name="lang" value="${lang}">
+      ${cur === "eur" ? '<input type="hidden" name="cur" value="eur">' : ""}
       ${form.error ? `<p class="ads-error">${esc(form.error)}</p>` : ""}
-      <label class="ads-label" for="adsAmount">${esc(t.amount)}</label>
-      <input class="ads-input" id="adsAmount" name="amount" type="number" inputmode="numeric" min="${ADS_MIN_RUB}" max="${ADS_MAX_RUB}" step="1" required value="${form.amount ?? ""}">
+      <label class="ads-label" for="adsAmount">${esc(t.amount(cur))}</label>
+      <input class="ads-input" id="adsAmount" name="amount" type="number" inputmode="numeric" min="${min}" max="${max}" step="1" required value="${form.amount ?? ""}">
       <label class="ads-label" for="adsPurpose">${esc(t.purpose)}</label>
       <input class="ads-input" id="adsPurpose" name="for" type="text" maxlength="120" placeholder="${esc(t.purposePh)}" value="${esc(form.purpose)}">
       <label class="ads-label" for="adsContact">${esc(t.contact)}</label>
       <input class="ads-input" id="adsContact" name="contact" type="text" maxlength="64" required placeholder="${esc(t.contactPh)}" value="${esc(form.contact)}">
       <button type="submit" class="pay-submit"${cardReady ? "" : " disabled"}>${esc(t.submit)}</button>
-      <div class="pay-secure">${esc(t.secure)}</div>
+      <div class="pay-secure">${esc(cur === "eur" ? t.secureEur : t.secure)}</div>
     </form>
   </div>`;
 }
 
-export function renderAdsPayResultBody(lang: Lang, amount: number | null, kind: "thanks" | "fail" | "error"): string {
+export function renderAdsPayResultBody(lang: Lang, amount: number | null, kind: "thanks" | "fail" | "error", cur: AdsCur = "rub"): string {
   const isEn = lang === "en";
-  const sum = amount ? `<b>${amount.toLocaleString(isEn ? "en-US" : "ru-RU")} ${isEn ? "RUB" : "₽"}</b>` : "";
+  const sum = amount ? `<b>${esc(fmtAdsSum(amount, cur, lang))}</b>` : "";
   const H = {
     thanks: isEn ? "Thank you! Payment received" : "Спасибо! Оплата принята",
     fail: isEn ? "The payment did not go through" : "Оплата не прошла",
@@ -124,7 +141,7 @@ export function renderAdsPayResultBody(lang: Lang, amount: number | null, kind: 
   }[kind];
   const back = kind === "thanks"
     ? `<a href="/?lang=${lang}" style="color:#93c5fd;">&larr; ${isEn ? "Back to the site" : "На сайт"}</a>`
-    : `<a href="${ADS_PATH}?lang=${lang}${amount ? `&amp;amount=${amount}` : ""}" style="color:#93c5fd;">&larr; ${isEn ? "Try again" : "Попробовать ещё раз"}</a>`;
+    : `<a href="${ADS_PATH}?lang=${lang}${amount ? `&amp;amount=${amount}` : ""}${cur === "eur" ? "&amp;cur=eur" : ""}" style="color:#93c5fd;">&larr; ${isEn ? "Try again" : "Попробовать ещё раз"}</a>`;
   return `
   <div class="pay-stub${kind === "thanks" ? " pay-ok" : ""}">
     <h1>${H}</h1>

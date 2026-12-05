@@ -6,7 +6,7 @@ import { probeAccount, refreshAccountCookies, resetAccountStatuses } from "./thr
 import { clearStatsAccess, setStatsAccess, statsAccessInfo } from "./statsPage";
 import { getMaintenance, parseMode, setMaintenanceMode, type MaintenanceState } from "./maintenance";
 import { createRollyPayment, makeOrderId, setRollyCallbackUrl } from "./rollypay";
-import { ADS_MAX_RUB, ADS_MIN_RUB, ADS_PATH } from "./adsPay";
+import { ADS_MAX_EUR, ADS_MAX_RUB, ADS_MIN_EUR, ADS_MIN_RUB, ADS_PATH } from "./adsPay";
 import { indexNowKey, parseIndexNowResult, siteHost, submitIndexNow, type IndexNowResult } from "./indexnow";
 
 function esc(value: unknown): string {
@@ -313,10 +313,13 @@ export async function handleAdminRoute(request: Request, env: Env): Promise<Resp
 
   // pr108: RollyPay - тестовый (sandbox) платёж: проверка ключа, страницы оплаты и вебхука без реальных денег
   if (path === "/admin/api/rollypay/test" && request.method === "POST") {
-    const kind = url.searchParams.get("kind") === "ads" ? "ads" : "don";
+    const kindRaw = url.searchParams.get("kind") || "";
+    const kind = kindRaw === "ads" ? "ads" : "don";
+    const eur = kindRaw === "don_eur";
     const site = (env.SITE_URL || url.origin).replace(/\/+$/, "");
-    const amount = kind === "ads" ? 1000 : 100;
+    const amount = kind === "ads" ? 1000 : eur ? 1 : 100;
     const r = await createRollyPayment(env, {
+      ...(eur ? { currency: "EUR" as const, method: "intl_card" } : {}),
       amount,
       orderId: makeOrderId(kind, amount),
       description: kind === "ads" ? "Реклама на threadsviewer.online: тест из админки" : "Добровольное пожертвование Threads Viewer (тест)",
@@ -1042,7 +1045,9 @@ export function renderRollySection(env: Env, rows: Array<{ data: string; ts: str
   };
   const label: Record<string, string> = { created: "создан", processing: "оплачивается", paid: "✅ оплачен", expired: "истёк", canceled: "отменён", chargeback: "⚠️ чарджбек", refunded: "↩️ возврат" };
   const items = rows.map((r) => { try { return { ...JSON.parse(r.data), ts: r.ts }; } catch { return null; } }).filter(Boolean) as Array<{ p: string; o: string; s: string; a: number; c: string; t: number; k: string; ts: string }>;
-  const paid30 = items.filter((x) => x.s === "paid" && !x.t).reduce((sum, x) => sum + Number(x.a || 0), 0);
+  const paidBy = (cur: string) => items.filter((x) => x.s === "paid" && !x.t && String(x.c || "RUB").toUpperCase() === cur).reduce((sum, x) => sum + Number(x.a || 0), 0);
+  const paid30 = paidBy("RUB");
+  const paidEur = paidBy("EUR");
   const body = items.length
     ? `<div style="overflow-x:auto;"><table class="accounts-table">
         <thead><tr><th>Время (МСК)</th><th>Статус</th><th>Сумма</th><th>Что</th><th>Заказ</th></tr></thead>
@@ -1055,7 +1060,7 @@ export function renderRollySection(env: Env, rows: Array<{ data: string; ts: str
             <td style="font-size:0.72rem;color:#888;word-break:break-all;">${esc(x.o)}</td>
           </tr>`).join("")}</tbody>
       </table></div>
-      <div style="font-size:0.78rem;color:#999;margin-top:8px;">Оплачено среди показанных событий (без тестовых): <b>${paid30.toFixed(2)} ₽</b></div>`
+      <div style="font-size:0.78rem;color:#999;margin-top:8px;">Оплачено среди показанных событий (без тестовых): <b>${paid30.toFixed(2)} ₽</b>${paidEur ? ` + <b>${paidEur.toFixed(2)} €</b>` : ""}</div>`
     : `<div style="font-size:0.82rem;color:#888;">Платежей через кассу ещё не было.</div>`;
   return `
     <section class="admin-card" id="rollypay">
@@ -1070,12 +1075,14 @@ export function renderRollySection(env: Env, rows: Array<{ data: string; ts: str
         <button type="button" class="btn-admin" onclick="rollyAction(this, 'callback')"${keyOk ? "" : " disabled"}>Прописать адрес вебхуков в кассе</button>
         <button type="button" class="btn-admin" onclick="rollyAction(this, 'test', 'don')"${keyOk ? "" : " disabled"}>Тестовый платёж: пожертвование 100 ₽</button>
         <button type="button" class="btn-admin" onclick="rollyAction(this, 'test', 'ads')"${keyOk ? "" : " disabled"}>Тестовый платёж: реклама 1000 ₽</button>
+        <button type="button" class="btn-admin" onclick="rollyAction(this, 'test', 'don_eur')"${keyOk ? "" : " disabled"}>Тестовый платёж: €1 иностранной картой</button>
       </div>
       <div style="font-size:0.76rem;color:#888;margin:-4px 0 12px;">Тестовые платежи - без реальных денег: на странице оплаты будет кнопка «Симулировать успешную оплату», после неё в боте придёт уведомление с пометкой [ТЕСТ], а в таблице ниже появится строка «ТЕСТ».</div>
       <div style="border-top:1px solid #2a2a2a;padding-top:12px;margin-bottom:12px;">
         <div style="font-weight:700;font-size:0.86rem;margin-bottom:6px;">Ссылка на оплату рекламы (скрытая страница, на сайте ссылок нет)</div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-          <input id="adsLinkAmount" type="number" min="${ADS_MIN_RUB}" max="${ADS_MAX_RUB}" step="1" placeholder="Сумма, ₽" style="width:120px;padding:8px;">
+          <input id="adsLinkAmount" type="number" min="1" step="1" placeholder="Сумма" style="width:110px;padding:8px;">
+          <select id="adsLinkCur" style="padding:8px;"><option value="rub">₽ (карта РФ / СБП)</option><option value="eur">€ (иностранная карта)</option></select>
           <input id="adsLinkFor" type="text" maxlength="120" placeholder="За что (например: баннер 7 дней)" style="flex:1;min-width:200px;padding:8px;">
           <label style="font-size:0.8rem;"><input id="adsLinkEn" type="checkbox"> EN</label>
           <button type="button" class="btn-admin" onclick="makeAdsLink()">Сделать ссылку</button>
@@ -1102,9 +1109,10 @@ export function renderRollySection(env: Env, rows: Array<{ data: string; ts: str
         }
         function makeAdsLink() {
           var a = Math.round(Number(document.getElementById('adsLinkAmount').value || 0));
-          if (!(a >= ${ADS_MIN_RUB} && a <= ${ADS_MAX_RUB})) { showToast('Сумма от ${ADS_MIN_RUB} до ${ADS_MAX_RUB} ₽', 3000); return; }
+          var eur = document.getElementById('adsLinkCur').value === 'eur';
+          if (eur ? !(a >= ${ADS_MIN_EUR} && a <= ${ADS_MAX_EUR}) : !(a >= ${ADS_MIN_RUB} && a <= ${ADS_MAX_RUB})) { showToast(eur ? 'Сумма от ${ADS_MIN_EUR} до ${ADS_MAX_EUR} €' : 'Сумма от ${ADS_MIN_RUB} до ${ADS_MAX_RUB} ₽', 3000); return; }
           var f = (document.getElementById('adsLinkFor').value || '').trim();
-          var link = '${esc(site)}${ADS_PATH}?amount=' + a + (f ? '&for=' + encodeURIComponent(f) : '') + (document.getElementById('adsLinkEn').checked ? '&lang=en' : '');
+          var link = '${esc(site)}${ADS_PATH}?amount=' + a + (eur ? '&cur=eur' : '') + (f ? '&for=' + encodeURIComponent(f) : '') + (document.getElementById('adsLinkEn').checked ? '&lang=en' : '');
           var out = document.getElementById('adsLinkOut');
           out.value = link; out.select();
           if (navigator.clipboard) navigator.clipboard.writeText(link).then(function() { showToast('Ссылка скопирована', 2000); }).catch(function() {});
