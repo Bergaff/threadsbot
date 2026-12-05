@@ -28,7 +28,7 @@ export async function createJhpayPayment(
   options: CreatePaymentOptions
 ): Promise<PaymentResult> {
   // Токен только из секретов окружения (раньше был зашит в публичный код - его нужно перевыпустить)
-  const token = String(env.RUKASSA_TOKEN || (env as any).JHPAY_TOKEN || "");
+  const token = String(env.RUKASSA_TOKEN || "");
   if (!token) return { ok: false, error: "Оплата картой не подключена (нет RUKASSA_TOKEN)" };
   const days = options.days || 30;
   const currency = options.currency || "RUB";
