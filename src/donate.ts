@@ -81,7 +81,6 @@ export function renderAdPlaceholder(lang: Lang, botUser: string): string {
       </div>
       <div class="ad-placeholder-actions">
         <a href="${ADS_CONTACT_URL}" target="_blank" rel="noopener nofollow">${isEn ? "Write in Telegram" : "Написать в Telegram"}</a>
-        <a href="https://t.me/${esc(botUser)}?start=ads" target="_blank" rel="noopener nofollow">${isEn ? "Telegram bot" : "Telegram-бот"}</a>
       </div>
     </div>`;
 }

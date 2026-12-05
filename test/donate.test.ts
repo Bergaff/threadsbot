@@ -16,6 +16,7 @@ function makeEnv(extra: Record<string, unknown> = {}) {
         bind: (...a: any[]) => { args = a; return stmt; },
         run: async () => {
           if (/INSERT INTO bot_state/.test(sql)) state.set(`${args[0]}|${args[1]}`, String(args[2]));
+          if (/DELETE FROM bot_state/.test(sql)) state.delete(`${args[0]}|${args[1]}`);
           if (/INSERT INTO subscriptions/.test(sql)) activations.push({ uid: Number(args[0]), method: String(args[2]), amount: Number(args[3]) });
           return { meta: {} };
         },
@@ -84,7 +85,8 @@ describe("site: no prices, ad placeholder, voluntary donations", () => {
     expect(html).toContain("Здесь может быть ваша реклама");
     expect(html).not.toContain("mailto:");
     expect(html).toContain('href="https://t.me/olekksiy"');
-    expect(html).toContain("https://t.me/threadsreaderbot?start=ads");
+    // pr107: кнопки «Telegram-бот» в заглушке нет - туда шли люди, которые хотели посмотреть профиль
+    expect(html).not.toContain("?start=ads");
     expect(html).not.toMatch(/VPN и приватный доступ|Отключить рекламу/);
     expect(html).toContain('href="/donate?lang=ru"');
     // FAQ честно говорит, что сайт бесплатный
@@ -255,5 +257,35 @@ describe("bot payments", () => {
     await new Bot(env).update({ update_id: 1, message: { message_id: 1, chat: { id: 42 }, from, text: "/start ads" } } as any);
     expect(state.get("42|waiting_support")).toBe("ads");
     expect(calls.some((c) => String(c.body.text || "").includes("Реклама на threadsviewer.online"))).toBe(true);
+    expect(calls.some((c) => String(c.body.text || "").includes("t.me/olekksiy"))).toBe(true);
+    expect(calls.some((c) => String(c.body.text || "").includes("@gmail"))).toBe(false);
+  });
+
+  it("pr107: ник вместо заявки на рекламу открывает профиль, админ не получает «РЕКЛАМА»", async () => {
+    const calls = tgMock();
+    const { env, state } = makeEnv({ ADMIN_IDS: "999" });
+    const { Bot: B } = await import("../src/bot");
+    const seen: string[] = [];
+    const spy = vi.spyOn(B.prototype as any, "username").mockImplementation(async (_m: any, raw: any) => { seen.push(String(raw)); });
+    try {
+      await new B(env).update({ update_id: 1, message: { message_id: 1, chat: { id: 42 }, from, text: "/start ads" } } as any);
+      await new B(env).update({ update_id: 2, message: { message_id: 2, chat: { id: 42 }, from, text: "11makabeo_11" } } as any);
+      expect(seen).toEqual(["11makabeo_11"]);
+      expect(state.has("42|waiting_support")).toBe(false);
+      expect(calls.some((c) => String(c.body.text || "").includes("РЕКЛАМА"))).toBe(false);
+    } finally { spy.mockRestore(); }
+  });
+
+  it("pr107: настоящая заявка на рекламу по-прежнему уходит админу", async () => {
+    const calls = tgMock();
+    const { env } = makeEnv({ ADMIN_IDS: "999" });
+    const { Bot: B } = await import("../src/bot");
+    const spy = vi.spyOn(B.prototype as any, "username").mockImplementation(async () => {});
+    try {
+      await new B(env).update({ update_id: 1, message: { message_id: 1, chat: { id: 42 }, from, text: "/start ads" } } as any);
+      await new B(env).update({ update_id: 2, message: { message_id: 2, chat: { id: 42 }, from, text: "Хочу баннер на неделю, мой магазин @shop" } } as any);
+      expect(spy).not.toHaveBeenCalled();
+      expect(calls.some((c) => c.body.chat_id === 999 && String(c.body.text || "").includes("РЕКЛАМА"))).toBe(true);
+    } finally { spy.mockRestore(); }
   });
 });
