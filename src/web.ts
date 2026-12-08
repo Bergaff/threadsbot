@@ -1,6 +1,7 @@
 import { hasReplies, parseCount, postCodeOf } from "./postCode";
 import type { Env } from "./config";
 import { ADS_CONTACT_URL, RTB_CSS, rtbEnabled, rtbHead, rtbMainSlot, rtbRails } from "./rtb";
+import { ADSTERRA_CSS, adsterraEnabled, adsterraMainSlot, adsterraRails, adsterraScript } from "./adsterra";
 import { ADS_PAY_CSS, ADS_PATH, renderAdsPayBody, renderAdsPayResultBody, type AdsCur, type AdsPayForm } from "./adsPay";
 import { DONATE_CSS, renderAdPlaceholder, renderDonateBody, renderDonateCardStubBody, renderDonateResultBody } from "./donate";
 import type { Donation } from "./plans";
@@ -70,6 +71,7 @@ const COMMON_STYLES = `
 ${DONATE_CSS}
 ${ADS_PAY_CSS}
 ${RTB_CSS}
+${ADSTERRA_CSS}
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body {
     --s: 180px;
@@ -1894,9 +1896,14 @@ function renderSponsorSlot(env: Env, lang: Lang, isPremium = false, _country = "
   if (isPremium) return "";
   // pr94: блок РСЯ на месте заглушки. Кнопка «Реклама на сайте» - в шапке справа от «Telegram Бот» (pr96).
   // На телефоне кнопки «Реклама на сайте» в шапке нет (не помещается) - ссылка на Telegram под блоком (pr99)
-  const rtb = rtbMainSlot(env, `<div class="rtb-contact rtb-contact-mobile"><a href="${ADS_CONTACT_URL}" target="_blank" rel="noopener nofollow">${lang === "en" ? "Advertise on this site - Telegram" : "Реклама на сайте - Telegram"}</a></div>`);
+  const contact = `<div class="rtb-contact rtb-contact-mobile"><a href="${ADS_CONTACT_URL}" target="_blank" rel="noopener nofollow">${lang === "en" ? "Advertise on this site - Telegram" : "Реклама на сайте - Telegram"}</a></div>`;
+  const rtb = rtbMainSlot(env, contact);
+  if (rtb) return rtb;
+  // pr111: без РСЯ - баннер Adsterra (728x90 / 320x50), если ключи заданы
+  const ax = adsterraMainSlot(env, lang, contact);
+  if (ax) return ax;
   // Без РСЯ - прежняя заглушка «Здесь может быть ваша реклама» с контактами.
-  return rtb || renderAdPlaceholder(lang, getBotUsername(env));
+  return renderAdPlaceholder(lang, getBotUsername(env));
 }
 
 export function renderSupportCard(lang: Lang): string {
@@ -1961,7 +1968,7 @@ export function renderHomePage(
   const t = I18N[lang];
   const tgUser = getBotUsername(env);
   const homeCanonical = `${origin}/${lang === 'en' ? 'en/' : ''}`;
-  const ver = env.VERSION || "pr110-2026-12-04-eur-cards";
+  const ver = env.VERSION || "pr111-2026-12-08-adsterra";
 
   const html = `<!DOCTYPE html>
 <html lang="${lang}">
@@ -2078,7 +2085,7 @@ export function renderHomePage(
   ${renderNoticeBar(env, lang, undefined, isPremium)}
 
   <main class="container">
-    ${rtbRails(env, isPremium)}
+    ${rtbRails(env, isPremium)}${adsterraRails(env, lang, isPremium)}
     ${paymentStatus === 'success' ? `
     <div style="background:#132818;border:1px solid #22c55e;color:#86efac;padding:14px 18px;margin-bottom:20px;font-size:0.95rem;font-weight:600;">
       ${lang === 'en' ? 'Payment completed successfully! Thank you for supporting the service.' : 'Оплата успешно завершена! Спасибо за поддержку сервиса.'}
@@ -2391,7 +2398,8 @@ export function renderHomePage(
     loadFavorites();
     loadBrowsingHistory();
   </script>
-  ${renderCookieBanner(lang, !isPremium && rtbEnabled(env))}
+  ${adsterraScript(env, lang, isPremium, false)}
+  ${renderCookieBanner(lang, !isPremium && (rtbEnabled(env) || adsterraEnabled(env)))}
 </body>
 </html>`;
 
@@ -2579,9 +2587,9 @@ export function renderProfilePage(
   <link rel="alternate" hreflang="ru" href="${origin}/@${esc(cleanUser)}">
   <link rel="alternate" hreflang="en" href="${origin}/@${esc(cleanUser)}?lang=en">
   <link rel="alternate" hreflang="x-default" href="${origin}/@${esc(cleanUser)}">
-  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=${esc(env.VERSION || 'pr110-2026-12-04-eur-cards')}">
-  <link rel="alternate icon" href="/favicon.ico?v=${esc(env.VERSION || 'pr110-2026-12-04-eur-cards')}">
-  <link rel="apple-touch-icon" href="/favicon.svg?v=${esc(env.VERSION || 'pr110-2026-12-04-eur-cards')}">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=${esc(env.VERSION || 'pr111-2026-12-08-adsterra')}">
+  <link rel="alternate icon" href="/favicon.ico?v=${esc(env.VERSION || 'pr111-2026-12-08-adsterra')}">
+  <link rel="apple-touch-icon" href="/favicon.svg?v=${esc(env.VERSION || 'pr111-2026-12-08-adsterra')}">
   <meta property="og:site_name" content="Threads Viewer">
   <meta property="og:type" content="${targetPost ? 'article' : 'profile'}">
   <meta property="og:title" content="${esc(ogTitle)}">
@@ -2661,7 +2669,7 @@ export function renderProfilePage(
   ${renderNoticeBar(env, lang, cleanUser, isPremium)}
 
   <main class="container">
-    ${rtbRails(env, isPremium)}
+    ${rtbRails(env, isPremium)}${adsterraRails(env, lang, isPremium)}
     <div class="profile-card">
       <div class="profile-top-row">
         <div class="profile-title-block">
@@ -3415,7 +3423,8 @@ export function renderProfilePage(
         });
     }
   </script>
-  ${renderCookieBanner(lang, !isPremium && rtbEnabled(env))}
+  ${adsterraScript(env, lang, isPremium, true)}
+  ${renderCookieBanner(lang, !isPremium && (rtbEnabled(env) || adsterraEnabled(env)))}
 </body>
 </html>`;
 
@@ -3555,7 +3564,7 @@ export function renderTermsPage(lang: Lang = "ru", origin = "https://threadsview
   return new Response(html, { headers: { "content-type": "text/html; charset=UTF-8" } });
 }
 
-export function renderPrivacyPage(lang: Lang = "ru", origin = "https://threadsviewer.online", metrika = false, ads = false): Response {
+export function renderPrivacyPage(lang: Lang = "ru", origin = "https://threadsviewer.online", metrika = false, ads: boolean | "yandex" | "adsterra" = false): Response {
   const isEn = lang === "en";
   const title = isEn ? "Privacy Policy" : "Политика конфиденциальности и обработки данных";
   const date = isEn ? "Last updated: 2026-09-22" : "Дата обновления: 22 сентября 2026 г.";
@@ -3593,7 +3602,7 @@ export function renderPrivacyPage(lang: Lang = "ru", origin = "https://threadsvi
       ? `<p>The Service uses Yandex Metrica (YANDEX LLC) to count visits: it sets its own cookies (_ym_uid and similar) and collects anonymous technical data about the visit (pages viewed, referrer, device type, approximate region by IP). Webvisor records page interactions (scrolling, clicks) in anonymised form; text typed into fields is not recorded. You can block these cookies in your browser settings; the Service keeps working.</p>`
       : ""}
     ${ads
-      ? `<p>Advertising is shown through the Yandex Advertising Network (YANDEX LLC). Yandex may set its own cookies and use technical data about the visit (pages viewed, device type, approximate region by IP) to select and count ads. Telegram bot subscribers using the ad-free view are not shown ads. You can block these cookies in your browser settings; the Service keeps working.</p>`
+      ? ads === "adsterra" ? `<p>Advertising banners are shown through the Adsterra advertising network. Adsterra and its advertisers may set their own cookies and use technical data about the visit (pages viewed, device type, approximate region by IP) to select and count ads. Banners are loaded in isolated frames and cannot redirect you away from the page. Telegram bot subscribers using the ad-free view are not shown ads. You can block these cookies in your browser settings; the Service keeps working.</p>` : `<p>Advertising is shown through the Yandex Advertising Network (YANDEX LLC). Yandex may set its own cookies and use technical data about the visit (pages viewed, device type, approximate region by IP) to select and count ads. Telegram bot subscribers using the ad-free view are not shown ads. You can block these cookies in your browser settings; the Service keeps working.</p>`
       : `<p>The Service does not deploy third-party cross-site advertising trackers or social surveillance scripts.</p>`}
 
     <h2>5. Public Information</h2>
@@ -3634,7 +3643,7 @@ export function renderPrivacyPage(lang: Lang = "ru", origin = "https://threadsvi
     ${metrika
       ? `<p>Для подсчёта посещаемости используется сервис Яндекс Метрика (ООО «ЯНДЕКС»): он устанавливает собственные файлы cookie (_ym_uid и подобные) и собирает обезличенные технические данные о визите (просмотренные страницы, источник перехода, тип устройства, примерный регион по IP-адресу). Вебвизор записывает действия на странице (прокрутку, клики) в обезличенном виде, текст, вводимый в поля, не записывается. Эти cookie можно запретить в настройках браузера - сайт продолжит работать.</p>
     ${ads
-      ? `<p>Реклама на сайте показывается через Рекламную сеть Яндекса (ООО «ЯНДЕКС»). Яндекс может устанавливать собственные файлы cookie и использовать технические данные о визите (просмотренные страницы, тип устройства, примерный регион по IP-адресу) для подбора и учёта показов рекламы. Подписчикам Telegram-бота в режиме без рекламы она не показывается. Эти файлы cookie можно запретить в настройках браузера, сервис продолжит работать.</p>`
+      ? ads === "adsterra" ? `<p>Рекламные баннеры на сайте показываются через рекламную сеть Adsterra. Adsterra и её рекламодатели могут устанавливать собственные файлы cookie и использовать технические данные о визите (просмотренные страницы, тип устройства, примерный регион по IP-адресу) для подбора и учёта показов рекламы. Баннеры загружаются в изолированных рамках и не могут перенаправить вас с текущей страницы. Подписчикам Telegram-бота в режиме без рекламы она не показывается. Эти файлы cookie можно запретить в настройках браузера, сервис продолжит работать.</p>` : `<p>Реклама на сайте показывается через Рекламную сеть Яндекса (ООО «ЯНДЕКС»). Яндекс может устанавливать собственные файлы cookie и использовать технические данные о визите (просмотренные страницы, тип устройства, примерный регион по IP-адресу) для подбора и учёта показов рекламы. Подписчикам Telegram-бота в режиме без рекламы она не показывается. Эти файлы cookie можно запретить в настройках браузера, сервис продолжит работать.</p>`
       : `<p>Сервис не применяет сторонние межсайтовые трекеры и пиксели рекламных сетей.</p>`}`
       : `<p>Сервис не применяет сторонние межсайтовые трекеры, пиксели рекламных сетей или аналитические системы с передачей персональных данных.</p>`}
 
@@ -3727,9 +3736,9 @@ export function renderNotFoundPage(lang: Lang = "ru", origin = "https://threadsv
   <meta name="mitgo-verification" content="29cab922-c980-4a1e-befe-778cda341cad">
   <meta name="octoclick-verification" content="606e95d69781b66aad762b85526bb4eb">
   <meta name="octoclick-verification" content="d5d73c85da6094ca132849a4fc7b3a67">
-  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=pr110-2026-12-04-eur-cards">
-  <link rel="alternate icon" href="/favicon.ico?v=pr110-2026-12-04-eur-cards">
-  <link rel="apple-touch-icon" href="/favicon.svg?v=pr110-2026-12-04-eur-cards">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=pr111-2026-12-08-adsterra">
+  <link rel="alternate icon" href="/favicon.ico?v=pr111-2026-12-08-adsterra">
+  <link rel="apple-touch-icon" href="/favicon.svg?v=pr111-2026-12-08-adsterra">
   <script>
     (function(){
       var t = localStorage.getItem('threads_theme');
@@ -3976,7 +3985,7 @@ function renderShopShell(
   <meta property="og:title" content="${esc(opts.title)}">
   <meta property="og:description" content="${esc(opts.description)}">
   <meta property="og:type" content="website">
-  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=pr110-2026-12-04-eur-cards">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=pr111-2026-12-08-adsterra">
   <script>
     (function(){
       var t = localStorage.getItem("threads_theme");

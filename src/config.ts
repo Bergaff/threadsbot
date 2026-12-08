@@ -6,6 +6,12 @@ export interface Env {
   YANDEX_RTB_MAIN?: string;
   YANDEX_RTB_LEFT?: string;
   YANDEX_RTB_RIGHT?: string;
+  /** pr111: баннеры Adsterra (ключи из кода баннера); пусто - места нет. Хост скрипта - ADSTERRA_HOST */
+  ADSTERRA_HOST?: string;
+  ADSTERRA_728X90?: string;
+  ADSTERRA_320X50?: string;
+  ADSTERRA_160X600?: string;
+  ADSTERRA_300X250?: string;
   BROWSER: import("@cloudflare/playwright").BrowserWorker;
   UPDATES: Queue<import("./telegram").TelegramUpdate>;
   TELEGRAM_TOKEN: string;
