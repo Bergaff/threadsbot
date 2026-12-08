@@ -75,20 +75,46 @@ export function adsterraScript(env: Env, lang: string, isPremium = false, feed =
   var K300 = ${JSON.stringify(feed ? c.k300 : "")};
   var LABEL = ${JSON.stringify(label(lang))};
   function mq(q) { return !!(window.matchMedia && window.matchMedia(q).matches); }
+  // pr112: ?adsdebug=1 - под каждым местом пишется, что с баннером (загружен / заблокирован / сеть не дала рекламу)
+  var DEBUG = /[?&]adsdebug=1/.test(location.search);
+  function note(box, text, color, cls) {
+    if (!DEBUG || !box) return;
+    cls = cls || 'ax-debug';
+    var n = box.parentNode.querySelector('.' + cls);
+    if (!n) { n = document.createElement('div'); n.className = 'ax-debug ' + cls; box.parentNode.appendChild(n); }
+    n.style.cssText = 'font-size:11px;line-height:1.3;padding:3px 4px;background:#111;color:' + color + ';text-align:left;word-break:break-word;';
+    n.textContent = text;
+  }
+  function check(box, f, w, h, tries) {
+    var win = null, doc = null;
+    try { win = f.contentWindow; doc = f.contentDocument; } catch (e) {}
+    var tag = w + 'x' + h + ': ';
+    if (win && win.__axErr) {
+      // скрипт сети не загрузился - почти всегда блокировщик рекламы; место не держим пустым
+      note(box, tag + 'скрипт Adsterra заблокирован (блокировщик рекламы или сеть недоступна)', '#f87171');
+      if (!DEBUG) { var s = box.closest('.ax-slot'); if (s) s.style.display = 'none'; }
+      return;
+    }
+    var filled = !!(doc && doc.body && doc.body.querySelector('iframe, img, a, ins, div'));
+    if (filled) { note(box, tag + 'баннер показан', '#4ade80'); return; }
+    if (tries > 0) { setTimeout(function () { check(box, f, w, h, tries - 1); }, 2000); return; }
+    note(box, tag + (win && win.__axOk ? 'скрипт загружен, но Adsterra не прислала рекламу (нет рекламодателя под страну/размер)' : 'скрипт так и не ответил'), '#fbbf24');
+  }
   function frame(box, key, w, h) {
     if (!box || !key || box.getAttribute('data-done')) return;
     box.setAttribute('data-done', '1');
+    note(box, w + 'x' + h + ': загружается...', '#93c5fd');
     var f = document.createElement('iframe');
     f.width = String(w); f.height = String(h);
     f.setAttribute('scrolling', 'no');
-    f.setAttribute('loading', 'lazy');
     f.setAttribute('title', LABEL);
     f.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox');
     f.style.cssText = 'border:0;display:block;margin:0 auto;max-width:100%;overflow:hidden;';
     f.srcdoc = '<!DOCTYPE html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:0;overflow:hidden;background:transparent}</style></head><body>' +
       '<script>atOptions={"key":"' + key + '","format":"iframe","height":' + h + ',"width":' + w + ',"params":{}};${close}' +
-      '<script data-cfasync="false" src="' + HOST + '/' + key + '">${close}</body></html>';
+      '<script data-cfasync="false" onload="window.__axOk=1" onerror="window.__axErr=1" src="' + HOST + '/' + key + '">${close}</body></html>';
     box.appendChild(f);
+    f.addEventListener('load', function () { setTimeout(function () { check(box, f, w, h, 4); }, 1500); });
   }
   function whenNear(el, fn) {
     if (!('IntersectionObserver' in window)) { fn(); return; }
@@ -110,7 +136,10 @@ export function adsterraScript(env: Env, lang: string, isPremium = false, feed =
     })(els[i]);
   }
   function rails() {
-    if (!mq('(min-width: 1024px)')) return;
+    if (!mq('(min-width: 1024px)')) {
+      if (DEBUG && window.innerWidth >= 760 && document.querySelector('.ax-rail')) note(document.querySelector('.ax-main .ax-box'), 'колонки 160x600 скрыты: окно уже 1024 px (сейчас ' + window.innerWidth + ' px)', '#fbbf24', 'ax-debug-rails');
+      return;
+    }
     var els = document.querySelectorAll('.ax-rail .ax-lazy');
     for (var i = 0; i < els.length; i++) (function (el) {
       whenNear(el, function () { frame(el.querySelector('.ax-box'), el.getAttribute('data-key'), 160, 600); });
@@ -149,10 +178,12 @@ export const ADSTERRA_CSS = `
   .ax-feed { margin: 14px auto; }
   .ax-feed .ax-box { min-height: 250px; }
   .ax-rails, .ax-rail { display: none; }
+  .ax-debug { margin-top: 2px; }
   @media (min-width: 1024px) {
     .ax-rails { display: block; position: relative; height: 0; }
     .ax-rail { display: block; position: absolute; top: 0; width: 160px; height: 600px; overflow: hidden; z-index: 5; }
     .ax-rail .ax-slot { margin: 0; }
+    .ax-rail .ax-box { min-height: 600px; }
     .ax-rail-left { left: calc(16px - (100vw - 100%) / 2); }
     .ax-rail-right { right: calc(16px - (100vw - 100%) / 2); }
   }
