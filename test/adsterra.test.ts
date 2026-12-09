@@ -67,16 +67,16 @@ describe("pr111: баннеры Adsterra", () => {
     expect(html).not.toContain("Рекламную сеть Яндекса");
   });
 
-  it("pr113: в wrangler.toml Adsterra выключена - на сайте заглушка с Telegram", async () => {
+  it("pr114: все четыре баннера включены в конфигурации деплоя", async () => {
     // @ts-ignore
     const fs = await import("node:fs");
     const toml = fs.readFileSync("wrangler.toml", "utf8");
-    for (const k of ["ADSTERRA_728X90", "ADSTERRA_320X50", "ADSTERRA_160X600", "ADSTERRA_300X250"]) {
-      expect(toml).toMatch(new RegExp(`^${k} = ""$`, "m"));
+    for (const [key, value] of Object.entries(KEYS)) {
+      expect(toml).toMatch(new RegExp(`^${key} = "${value}"$`, "m"));
     }
-    const html = await renderHomePage({ BOT_USERNAME: "threadsreaderbot" } as Env, "ru").text();
-    expect(html).toContain("Здесь может быть ваша реклама");
-    expect(html).toContain('href="https://t.me/olekksiy"');
-    expect(html).not.toContain("bicea.org");
+    const html = await renderHomePage(env(), "ru").text();
+    expect(html).toContain('class="ax-slot ax-main"');
+    expect(html).toContain('class="ax-rail ax-rail-left"');
+    expect(html).toContain('class="ax-rail ax-rail-right"');
   });
 });
