@@ -53,7 +53,7 @@ STATS_EXCLUDE_IDS = "369330135,657708753"
 BASE_URL = "https://www.threads.com"
 SITE_URL = "https://threadsviewer.online"
 SITE_DOMAIN = "threadsviewer.online"
-VERSION = "pr112-2026-12-08-adsterra-debug"
+VERSION = "pr113-2026-12-09-adsterra-off"
 BOT_USERNAME = "threadsreaderbot"
 # Касса RollyPay (оплата картой/СБП). UUID кассы не секрет.
 # Секреты задаются командами: npx wrangler secret put ROLLYPAY_API_KEY / ROLLYPAY_SIGNING_SECRET
@@ -80,10 +80,13 @@ YANDEX_RTB_RIGHT = ""
 # Пустой ключ - места нет; все пустые - Adsterra выключена. Если включена РСЯ (блоки выше), Adsterra не показывается.
 # Только баннеры: Popunder / Social Bar не подключать.
 ADSTERRA_HOST = "https://bicea.org/22"
-ADSTERRA_728X90 = "577c1f273d7cb031706aad21c805ed95"
-ADSTERRA_320X50 = "52bcf21440462e22c2753ec34a9d98b2"
-ADSTERRA_160X600 = "7554e8ac371e7493b3aa56e725132c28"
-ADSTERRA_300X250 = "129aec1f59853873e7b8c1e9684b87a7"
+# ОТКЛЮЧЕНО 09.12.2026 (pr113): за 2 дня 360 показов, 0 кликов, $0. Вместо баннеров - заглушка «Здесь может быть ваша реклама» (Telegram).
+# Чтобы включить обратно: 728X90 = "577c1f273d7cb031706aad21c805ed95", 320X50 = "52bcf21440462e22c2753ec34a9d98b2",
+# 160X600 = "7554e8ac371e7493b3aa56e725132c28", 300X250 = "129aec1f59853873e7b8c1e9684b87a7".
+ADSTERRA_728X90 = ""
+ADSTERRA_320X50 = ""
+ADSTERRA_160X600 = ""
+ADSTERRA_300X250 = ""
 
 # Custom domain
 [[routes]]
