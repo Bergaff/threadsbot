@@ -86,7 +86,7 @@ export class Bot {
    // pr107: с рекламной заглушки сайта в бот приходят люди, которые хотят просто посмотреть профиль, и пишут ник.
    // Ник или ссылка на Threads вместо заявки - показываем посты, а не создаём «РЕКЛАМУ» админу.
    if(type==="ads"&&!/\s/.test(value)&&parseThreadsUsername(value)){await this.username(m,value);return}
-const id=await this.db.createTicket(m.from!.id,m.from!.username||String(m.from!.id),value,type);await this.db.logEvent(m.from!.id,"ticket",type);const lang=await this.lang(m.from!.id),label=text(type==="suggestion"?"suggestion":"question",lang);await this.tg.sendMessage(m.chat.id,`✅ <b>${label} #${id}</b>\n\nВаше обращение принято. Спасибо!`);for(const aid of adminIds(this.env))await this.tg.sendMessage(aid,`🆘 ${type==="suggestion"?"💡":type==="ads"?"📣 РЕКЛАМА":"❓"} <b>#${id}</b>\n👤 @${esc(m.from!.username||m.from!.id)} (<code>${m.from!.id}</code>)\n📝 ${esc(value.slice(0,500))}`,kb([[{text:"💬 Reply",callback_data:`ticket:reply:${id}`}]] )).catch(()=>{})}
+const id=await this.db.createTicket(m.from!.id,m.from!.username||String(m.from!.id),value,type);await this.db.logEvent(m.from!.id,"ticket",type);const lang=await this.lang(m.from!.id),label=text(type==="suggestion"?"suggestion":"question",lang);await this.tg.sendMessage(m.chat.id,`✅ <b>${label} #${id}</b>\n\nВаше обращение принято. Спасибо!`);for(const aid of adminIds(this.env))await this.tg.sendMessage(aid,`🆘 ${type==="suggestion"?"💡":type==="ads"?"📣 РЕКЛАМА":"❓"} <b>#${id}</b>\n👤 @${esc(m.from!.username||m.from!.id)} (<code>${m.from!.id}</code>)\n📝 ${esc(value.slice(0,500))}`,kb([[{text:"💬 Reply",callback_data:`ticket:reply:${id}`},{text:"✅ Закрыть без ответа",callback_data:`ticket:close:${id}`}]] )).catch(()=>{})}
  private async adminReply(m:TgMessage,id:number){await this.db.clearState(m.from!.id,"admin_reply");await this.answerTicket(m.chat.id,id,(m.text||m.caption||"").trim())}
  private async answerTicket(cid:number,id:number,answer:string){const ticket=await this.db.ticket(id);if(!ticket){await this.tg.sendMessage(cid,"❌ Ticket not found.");return}if(!answer){await this.tg.sendMessage(cid,"❌ Empty answer.");return}await this.db.answerTicket(id,answer);await this.tg.sendMessage(Number(ticket.user_id),`💬 <b>Reply to #${id}</b>\n\n${esc(answer)}`).catch(()=>{});await this.tg.sendMessage(cid,`✅ Reply #${id} sent.`)}
  private async ban(m:TgMessage,enabled:boolean){if(!isAdmin(this.env,m.from!.id))return;const p=(m.text||"").split(/\s+/,3),uid=Number(p[1]);if(!Number.isFinite(uid)){await this.tg.sendMessage(m.chat.id,`<code>/${enabled?'ban':'unban'} ID</code>`);return}if(enabled)await this.db.ban(uid,p[2]||"ban");else await this.db.unban(uid);await this.tg.sendMessage(m.chat.id,`${enabled?'🚫':'✅'} ${uid} ${enabled?'banned':'unbanned'}`)}
@@ -249,8 +249,28 @@ const id=await this.db.createTicket(m.from!.id,m.from!.username||String(m.from!.
    await this.db.setState(uid,"waiting_support","ads");
    await this.buttons(m.chat.id,lang==="en"?"📣 <b>Advertising on threadsviewer.online</b>\n\nDescribe what you want to advertise, the format and your contacts in one message. Or write directly: https://t.me/olekksiy\n\nTo view a Threads profile, just send the username.":"📣 <b>Реклама на threadsviewer.online</b>\n\nОпишите одним сообщением, что хотите рекламировать, формат и как с вами связаться. Или напишите напрямую: https://t.me/olekksiy\n\nЧтобы посмотреть профиль Threads, просто отправьте ник.",kb([[{text:"❌ Cancel",callback_data:"sup:cancel"}]]));
  }
- private async supportCallback(cb:CallbackQuery){const d=cb.data!,uid=cb.from.id,cid=cb.message!.chat.id,lang=await this.lang(uid);if(d.startsWith("sup:write:")){const type=d.split(":")[2];await this.db.setState(uid,"waiting_support",type);await this.buttons(cid,`${type==="suggestion"?"💡":"❓"} <b>${text(type==="suggestion"?"suggestion":"question",lang)}</b>\n\nSend your message:`,kb([[{text:"❌ Cancel",callback_data:"sup:cancel"}]]));return}if(d==="sup:cancel"){await this.db.clearState(uid,"waiting_support");await this.tg.editText(cid,cb.message!.message_id,"❌ Cancelled.");return}const tickets=await this.db.tickets(uid);let value=tickets.length?`📋 <b>${text("my_tickets",lang)}:</b>\n\n`: `📋 ${text("my_tickets",lang)}: —`;for(const t of tickets)value+=`${t.status==="answered"?"✅":"⏳"}${t.ticket_type==="suggestion"?"💡":"❓"} <b>#${t.id}</b> (${String(t.created_at).slice(0,10)})\n   ${esc(String(t.message).slice(0,80))}\n${t.answer?`   💬 ${esc(String(t.answer).slice(0,80))}\n`:""}\n`;await this.buttons(cid,value,kb([[{text:`❓ ${text("question",lang)}`,callback_data:"sup:write:question"},{text:`💡 ${text("suggestion",lang)}`,callback_data:"sup:write:suggestion"}]]))}
- private async ticketCallback(cb:CallbackQuery){if(!isAdmin(this.env,cb.from.id))return;if(cb.data==="ticket:cancel"){await this.db.clearState(cb.from.id,"admin_reply");await this.tg.editText(cb.message!.chat.id,cb.message!.message_id,"❌ Cancelled.");return}const id=Number(cb.data!.split(":")[2]);await this.db.setState(cb.from.id,"admin_reply",String(id));await this.buttons(cb.message!.chat.id,`💬 Reply to <b>#${id}</b>:`,kb([[{text:"❌ Cancel",callback_data:"ticket:cancel"}]]))}
+ private async supportCallback(cb:CallbackQuery){const d=cb.data!,uid=cb.from.id,cid=cb.message!.chat.id,lang=await this.lang(uid);if(d.startsWith("sup:write:")){const type=d.split(":")[2];await this.db.setState(uid,"waiting_support",type);await this.buttons(cid,`${type==="suggestion"?"💡":"❓"} <b>${text(type==="suggestion"?"suggestion":"question",lang)}</b>\n\nSend your message:`,kb([[{text:"❌ Cancel",callback_data:"sup:cancel"}]]));return}if(d==="sup:cancel"){await this.db.clearState(uid,"waiting_support");await this.tg.editText(cid,cb.message!.message_id,"❌ Cancelled.");return}const tickets=await this.db.tickets(uid);let value=tickets.length?`📋 <b>${text("my_tickets",lang)}:</b>\n\n`: `📋 ${text("my_tickets",lang)}: —`;for(const t of tickets)value+=`${t.status==="answered"||t.status==="closed"?"✅":"⏳"}${t.ticket_type==="suggestion"?"💡":"❓"} <b>#${t.id}</b> (${String(t.created_at).slice(0,10)})\n   ${esc(String(t.message).slice(0,80))}\n${t.answer?`   💬 ${esc(String(t.answer).slice(0,80))}\n`:""}\n`;await this.buttons(cid,value,kb([[{text:`❓ ${text("question",lang)}`,callback_data:"sup:write:question"},{text:`💡 ${text("suggestion",lang)}`,callback_data:"sup:write:suggestion"}]]))}
+ private async ticketCallback(cb:CallbackQuery){
+  if(!isAdmin(this.env,cb.from.id))return;
+  const cid=cb.message!.chat.id;
+  if(cb.data==="ticket:cancel"){await this.db.clearState(cb.from.id,"admin_reply");await this.tg.editText(cid,cb.message!.message_id,"❌ Cancelled.");return}
+  const match=/^ticket:(reply|close):([1-9]\d*)$/.exec(cb.data||"");
+  if(!match)return;
+  const id=Number(match[2]);
+  if(!Number.isSafeInteger(id))return;
+  if(match[1]==="close"){
+   const result=await this.db.closeTicket(id);
+   const changed=Number(result.meta.changes||0)>0;
+   if(changed && await this.db.state(cb.from.id,"admin_reply")===String(id))await this.db.clearState(cb.from.id,"admin_reply");
+   await this.tg.editMarkup(cid,cb.message!.message_id).catch(()=>{});
+   await this.tg.sendMessage(cid,changed?`✅ Заявка #${id} закрыта без уведомления пользователя.`:`ℹ️ Заявка #${id} уже закрыта или не найдена.`);
+   if(cb.message!.text?.startsWith("🆘 Open ("))await this.adminCallback({...cb,data:"adm:tickets"});
+   return;
+  }
+  await this.db.setState(cb.from.id,"admin_reply",String(id));
+  await this.buttons(cid,`💬 Reply to <b>#${id}</b>:`,kb([[{text:"❌ Cancel",callback_data:"ticket:cancel"}]]));
+ }
+
  private async adminCallback(cb:CallbackQuery){
   if(!isAdmin(this.env,cb.from.id))return;
   const parts=cb.data!.split(":"),action=parts[1],cid=cb.message!.chat.id;
@@ -292,7 +312,8 @@ const id=await this.db.createTicket(m.from!.id,m.from!.username||String(m.from!.
    const rows:any[]=await this.db.tickets();let value=rows.length?`🆘 Open (${rows.length}):\n\n`:`🆘 No open tickets.`;
    for(const row of rows.slice(0,10))value+=`${row.ticket_type==="suggestion"?'💡':'❓'} <b>#${row.id}</b> @${esc(row.username||row.user_id)} (${String(row.created_at).slice(0,10)})\n   ${esc(String(row.message).slice(0,80))}\n\n`;
    if(rows.length)value+='\n💬 <b>Quick reply:</b> <code>ID text</code>';
-   await this.buttons(cid,value,back);return;
+   const closeRows=rows.slice(0,10).map(row=>[{text:`✅ Закрыть #${row.id} без ответа`,callback_data:`ticket:close:${row.id}`}]);
+   await this.buttons(cid,value,kb([...closeRows,[{text:"🔄 Обновить",callback_data:"adm:tickets"},{text:"◀️",callback_data:"adm:back"}]]));return;
   }
   if(action==="analytics"){
    const [a, botLat, webLat]=await Promise.all([this.db.analytics(), this.db.botLatencyStats(), this.db.webLatencyStats()]);

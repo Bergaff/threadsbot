@@ -1427,12 +1427,13 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
             esc(rawMessage.slice(0, 2500))
           ].filter(Boolean).join("\n");
 
-          let replyKb: any = undefined;
+          let replyKb: any = { inline_keyboard: [[{ text: "✅ Закрыть без ответа", callback_data: `ticket:close:${ticketId}` }]] };
           const tgMatch = rawContact.match(/^(?:@|https?:\/\/t\.me\/)?([A-Za-z0-9_]{4,32})$/);
           if (tgMatch) {
             replyKb = {
               inline_keyboard: [
-                [{ text: `Написать @${tgMatch[1]}`, url: `https://t.me/${tgMatch[1]}` }]
+                [{ text: `Написать @${tgMatch[1]}`, url: `https://t.me/${tgMatch[1]}` }],
+                [{ text: "✅ Закрыть без ответа", callback_data: `ticket:close:${ticketId}` }]
               ]
             };
           }
