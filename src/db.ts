@@ -317,13 +317,14 @@ export class Database {
       this.db.prepare(`SELECT COUNT(*) c FROM user_events WHERE event_type='free_exhausted' AND timestamp>?${clause}`).bind(one,...excluded),
       this.db.prepare(`SELECT event_data,COUNT(*) c FROM user_events WHERE event_type='request' AND timestamp>?${clause} GROUP BY event_data`).bind(one,...excluded),
       this.db.prepare(`SELECT COUNT(*) c FROM user_events WHERE event_type='subscribe' AND timestamp>?${clause}`).bind(one,...excluded),
-      this.db.prepare(`SELECT COALESCE(SUM(total_paid),0) c FROM subscriptions WHERE expires_at>?${clause}`).bind(since(30*86_400_000),...excluded),
-      this.db.prepare(`SELECT COUNT(*) c FROM user_events WHERE event_type='web_view' AND timestamp>?`).bind(one),
+      this.db.prepare(`SELECT 0 c`), // зарезервирован прежний индекс: смешанную сумму валют не считаем
+      this.db.prepare(`SELECT COUNT(*) c FROM user_events WHERE event_type='web_pv' AND timestamp>?`).bind(one),
       this.db.prepare(`SELECT COUNT(*) c FROM user_events WHERE event_type='web_api' AND timestamp>?`).bind(one),
       this.db.prepare(`SELECT COUNT(*) c FROM user_events WHERE event_type='web_comments' AND timestamp>?`).bind(one),
       this.db.prepare(`SELECT COUNT(*) c FROM user_events WHERE event_type='web_bot_crawl' AND timestamp>?`).bind(one),
       this.db.prepare(`SELECT COUNT(*) c FROM user_events WHERE event_type='web_bot_crawl' AND timestamp>?`).bind(seven),
       this.db.prepare(`SELECT COUNT(DISTINCT user_id) c FROM user_events WHERE event_type='bot_blocked' AND timestamp>?`).bind(seven),
+      this.db.prepare(`SELECT COUNT(*) c FROM user_events WHERE event_type='web_more' AND timestamp>?`).bind(one),
     ];
     const r=await this.db.batch(queries); const modes=(r[5]?.results || []) as {event_data?:string;c:number}[];
     const count=(i:number)=>Number((r[i]?.results?.[0] as {c:number}|undefined)?.c||0);
@@ -334,7 +335,8 @@ export class Database {
     const botCrawls24h = count(11);
     const botCrawls7d = count(12);
     const blocked7d = count(13);
-    const webHumanRequests = webViews + webApi + webComments;
+    const webMore = count(14);
+    const webHumanRequests = webViews + webApi + webComments + webMore;
     const webRequests = webHumanRequests + botCrawls24h;
     return {
       newUsers: count(0),
@@ -346,6 +348,7 @@ export class Database {
       webViews,
       webApi,
       webComments,
+      webMore,
       webRequests,
       webHumanRequests,
       botCrawls24h,
@@ -353,12 +356,44 @@ export class Database {
       totalRequests: botReqs + webRequests,
       exhausted: count(4),
       newSubs: count(6),
-      revenue: count(7),
       text: modes.filter(x=>(x?.event_data||'').startsWith('text:')).reduce((a,x)=>a+Number(x.c),0),
       img: modes.filter(x=>(x?.event_data||'').startsWith('img:')).reduce((a,x)=>a+Number(x.c),0),
       comments: modes.filter(x=>(x?.event_data||'').startsWith('comments:')).reduce((a,x)=>a+Number(x.c),0),
     };
   }
+  /** За последние 24 часа: суммы по способам без смешивания единиц. Не бухгалтерский отчёт. */
+  async paymentSummary24h() {
+    const one = since(86_400_000);
+    const [subscriptions, donations, rolly] = await Promise.all([
+      this.db.prepare("SELECT method, SUM(CAST(amount AS REAL)) total FROM payments_log WHERE timestamp>? AND method IN ('stars','crypto','kassa') GROUP BY method").bind(one).all<{method:string;total:number}>(),
+      this.db.prepare("SELECT event_data FROM user_events WHERE event_type='donation' AND timestamp>? AND (event_data LIKE 'stars:%' OR event_data LIKE 'crypto:%')").bind(one).all<{event_data:string}>(),
+      this.db.prepare("SELECT value FROM bot_state WHERE state_key='rollypay_payment'").all<{value:string}>(),
+    ]);
+    const result = { stars: 0, usdt: 0, kassaRub: 0, rollyRub: 0, rollyEur: 0, otherRolly: 0 };
+    for (const row of subscriptions.results || []) {
+      const v=Number(row.total); if (!Number.isFinite(v) || v<0) continue;
+      if (row.method==='stars') result.stars+=v;
+      else if (row.method==='crypto') result.usdt+=v;
+      else if (row.method==='kassa') result.kassaRub+=v;
+    }
+    for (const row of donations.results || []) {
+      const m=/^(stars|crypto):([0-9]+(?:\.[0-9]+)?)$/.exec(String(row.event_data));
+      if (!m) continue;
+      if(m[1]==='stars')result.stars+=Number(m[2]); else result.usdt+=Number(m[2]);
+    }
+    for (const row of rolly.results || []) {
+      try {
+        const p=JSON.parse(row.value);
+        if (p.status!=='paid' || p.test || !p.updated_at || p.updated_at < one) continue;
+        const v=Number(p.amount); if (!Number.isFinite(v) || v<0) continue;
+        if (p.currency==='RUB') result.rollyRub+=v;
+        else if (p.currency==='EUR') result.rollyEur+=v;
+        else result.otherRolly++;
+      } catch { /* повреждённая запись не должна ломать отчёт */ }
+    }
+    return result;
+  }
+
   /** Последние события кассы RollyPay (вебхуки) для админки */
   async rollypayRecent(limit = 20): Promise<Array<{ data: string; ts: string }>> {
     const r = await this.db.prepare("SELECT event_data data, timestamp ts FROM user_events WHERE event_type='rollypay' ORDER BY timestamp DESC LIMIT ?").bind(limit).all<{ data: string; ts: string }>();
@@ -730,7 +765,7 @@ export class Database {
     }
   }
 
-  async channelLatencyStats(eventType: "bot_latency" | "web_latency"): Promise<{
+  async channelLatencyStats(eventType: "bot_latency" | "web_ms"): Promise<{
     avg24h: number;
     min24h: number;
     max24h: number;
@@ -780,7 +815,7 @@ export class Database {
   }
 
   async webLatencyStats() {
-    return this.channelLatencyStats("web_latency");
+    return this.channelLatencyStats("web_ms");
   }
 
   async visitorCountries(): Promise<{

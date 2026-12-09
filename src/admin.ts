@@ -1579,7 +1579,7 @@ async function renderDashboardPage(env: Env, db: Database, statsFlash = ""): Pro
         <div class="stat-item">
           <div class="stat-label">Подписки</div>
           <div class="stat-value">${analytics.newSubs} новых (24ч)</div>
-          <div style="font-size:0.72rem;color:#888;margin-top:4px;">оплачено активными подписками: $${Number(analytics.revenue || 0).toFixed(2)}</div>
+          <div style="font-size:0.72rem;color:#888;margin-top:4px;">Платежи по способам — в оперативном отчёте Telegram; события RollyPay — ниже.</div>
         </div>
         <div class="stat-item">
           <div class="stat-label">Лимиты сайта</div>
