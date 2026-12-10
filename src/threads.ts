@@ -372,6 +372,20 @@ export function isFewComments(got: number, expected: number, amount = 30): boole
   return got * 3 < want;
 }
 
+/** Объединяем два снимка одной страницы: при виртуализации верхние ответы могут исчезнуть из DOM. */
+export function mergeCommentSnapshots(first: Comment[], next: Comment[], amount: number): Comment[] {
+  const out: Comment[] = [];
+  const seen = new Set<string>();
+  for (const comment of [...first, ...next]) {
+    const key = (comment.author + "|" + comment.text.slice(0, 80)).toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(comment);
+    if (out.length >= amount) break;
+  }
+  return amount > 0 ? out : [];
+}
+
 async function collectCommentsFull(page: Page, rc: ReplyCollector, amount: number, code: string, expectedFromList = 0): Promise<{ data: Comment[]; diag: string; pageText: string; expected: number }> {
   // Встроенный JSON: не только блоки с thread_items, но и любые с кодом поста или полями постов Threads
   const needles = ["thread_items", code, "reply_to_author"];
@@ -2120,9 +2134,10 @@ export async function fetchCommentsByCode(env: Env, username: string, code: stri
         }
         const again = await collectCommentsFull(opened.page, rc, amount, code, expectedList);
         expectedN = again.expected;
-        // DOM виртуализирован: после прокрутки часть верхних ответов может пропасть - берём больший список
-        if (again.data.length >= data.length) ({ data, diag, pageText } = again);
-        else diag = again.diag || diag;
+        // DOM виртуализирован: снимки могут содержать разные ответы, даже если их размеры одинаковы.
+        data = mergeCommentSnapshots(data, again.data, amount);
+        diag = (again.diag || diag) + `; после объединения двух снимков ${data.length}`;
+        pageText = again.pageText || pageText;
       }
       let updated: string | null = null;
       try {
