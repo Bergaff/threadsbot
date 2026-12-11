@@ -43,6 +43,7 @@ import {
 import { createRollyPayment, createRollyPaymentEur, makeOrderId, rollypayConfigured } from "./rollypay";
 import { handleRollyWebhook } from "./rollypayWebhook";
 import { adsterraEnabled } from "./adsterra";
+import { aadsEnabled } from "./aads";
 import { ADS_PATH, adsErrorText, cleanAdsField, parseAdsAmount, parseAdsCur } from "./adsPay";
 import { DEFAULT_DONATION, botDonateLink, donationByRub, planByDays } from "./plans";
 
@@ -746,7 +747,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       return res;
     }
     if (url.pathname === "/privacy") {
-      const res = renderPrivacyPage(lang, url.origin, Boolean(metrikaId(env)), rtbEnabled(env) ? "yandex" : adsterraEnabled(env) ? "adsterra" : false);
+      const res = renderPrivacyPage(lang, url.origin, Boolean(metrikaId(env)), rtbEnabled(env) ? "yandex" : aadsEnabled(env) ? "aads" : adsterraEnabled(env) ? "adsterra" : false);
       putEdgeCache(request, res, ctx, 86400);
       return res;
     }

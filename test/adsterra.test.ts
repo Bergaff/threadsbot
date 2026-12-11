@@ -67,16 +67,10 @@ describe("pr111: баннеры Adsterra", () => {
     expect(html).not.toContain("Рекламную сеть Яндекса");
   });
 
-  it("pr114: все четыре баннера включены в конфигурации деплоя", async () => {
+  it("pr118: Adsterra отключена в конфигурации деплоя", async () => {
     // @ts-ignore
     const fs = await import("node:fs");
     const toml = fs.readFileSync("wrangler.toml", "utf8");
-    for (const [key, value] of Object.entries(KEYS)) {
-      expect(toml).toMatch(new RegExp(`^${key} = "${value}"$`, "m"));
-    }
-    const html = await renderHomePage(env(), "ru").text();
-    expect(html).toContain('class="ax-slot ax-main"');
-    expect(html).toContain('class="ax-rail ax-rail-left"');
-    expect(html).toContain('class="ax-rail ax-rail-right"');
+    for (const key of Object.keys(KEYS)) expect(toml).toMatch(new RegExp(`^${key} = ""$`, "m"));
   });
 });

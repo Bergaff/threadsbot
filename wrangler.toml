@@ -53,7 +53,7 @@ STATS_EXCLUDE_IDS = "369330135,657708753"
 BASE_URL = "https://www.threads.com"
 SITE_URL = "https://threadsviewer.online"
 SITE_DOMAIN = "threadsviewer.online"
-VERSION = "pr117-2026-10-02-comment-snapshots"
+VERSION = "pr118-2026-10-02-aads"
 BOT_USERNAME = "threadsreaderbot"
 # Касса RollyPay (оплата картой/СБП). UUID кассы не секрет.
 # Секреты задаются командами: npx wrangler secret put ROLLYPAY_API_KEY / ROLLYPAY_SIGNING_SECRET
@@ -76,15 +76,15 @@ YANDEX_RTB_MAIN = ""
 YANDEX_RTB_LEFT = ""
 YANDEX_RTB_RIGHT = ""
 
-# pr111: баннеры Adsterra (выплаты в USDT). Ключ - строка 'key' из кода баннера в кабинете Adsterra.
-# Пустой ключ - места нет; все пустые - Adsterra выключена. Если включена РСЯ (блоки выше), Adsterra не показывается.
-# Только баннеры: Popunder / Social Bar не подключать.
-ADSTERRA_HOST = "https://bicea.org/22"
-# pr114: баннеры включены; пустой ключ отключает соответствующее место.
-ADSTERRA_728X90 = "577c1f273d7cb031706aad21c805ed95"
-ADSTERRA_320X50 = "52bcf21440462e22c2753ec34a9d98b2"
-ADSTERRA_160X600 = "7554e8ac371e7493b3aa56e725132c28"
-ADSTERRA_300X250 = "129aec1f59853873e7b8c1e9684b87a7"
+# AADS: первый адаптивный баннер на месте над FAQ и над лентой профиля.
+# Пустое значение отключает AADS. РСЯ имеет приоритет, если её включить.
+AADS_MAIN = "2465143"
+
+# Adsterra отключена.
+ADSTERRA_728X90 = ""
+ADSTERRA_320X50 = ""
+ADSTERRA_160X600 = ""
+ADSTERRA_300X250 = ""
 
 # Custom domain
 [[routes]]
