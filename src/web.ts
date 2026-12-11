@@ -1,7 +1,7 @@
 import { hasReplies, parseCount, postCodeOf } from "./postCode";
 import type { Env } from "./config";
 import { ADS_CONTACT_URL, RTB_CSS, rtbEnabled, rtbHead, rtbMainSlot, rtbRails } from "./rtb";
-import { AADS_CSS, aadsEnabled, aadsMainSlot } from "./aads";
+import { AADS_CSS, aadsEnabled, aadsMainSlot, aadsRails } from "./aads";
 import { ADSTERRA_CSS, adsterraEnabled, adsterraMainSlot, adsterraRails, adsterraScript } from "./adsterra";
 import { ADS_PAY_CSS, ADS_PATH, renderAdsPayBody, renderAdsPayResultBody, type AdsCur, type AdsPayForm } from "./adsPay";
 import { DONATE_CSS, renderAdPlaceholder, renderDonateBody, renderDonateCardStubBody, renderDonateResultBody } from "./donate";
@@ -1972,7 +1972,7 @@ export function renderHomePage(
   const t = I18N[lang];
   const tgUser = getBotUsername(env);
   const homeCanonical = `${origin}/${lang === 'en' ? 'en/' : ''}`;
-  const ver = env.VERSION || "pr118-2026-10-02-aads";
+  const ver = env.VERSION || "pr119-2026-10-02-aads-rails";
 
   const html = `<!DOCTYPE html>
 <html lang="${lang}">
@@ -2089,7 +2089,7 @@ export function renderHomePage(
   ${renderNoticeBar(env, lang, undefined, isPremium)}
 
   <main class="container">
-    ${rtbRails(env, isPremium)}${aadsEnabled(env) ? "" : adsterraRails(env, lang, isPremium)}
+    ${rtbRails(env, isPremium)}${aadsRails(env, lang, isPremium)}${aadsEnabled(env) ? "" : adsterraRails(env, lang, isPremium)}
     ${paymentStatus === 'success' ? `
     <div style="background:#132818;border:1px solid #22c55e;color:#86efac;padding:14px 18px;margin-bottom:20px;font-size:0.95rem;font-weight:600;">
       ${lang === 'en' ? 'Payment completed successfully! Thank you for supporting the service.' : 'Оплата успешно завершена! Спасибо за поддержку сервиса.'}
@@ -2591,9 +2591,9 @@ export function renderProfilePage(
   <link rel="alternate" hreflang="ru" href="${origin}/@${esc(cleanUser)}">
   <link rel="alternate" hreflang="en" href="${origin}/@${esc(cleanUser)}?lang=en">
   <link rel="alternate" hreflang="x-default" href="${origin}/@${esc(cleanUser)}">
-  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=${esc(env.VERSION || 'pr118-2026-10-02-aads')}">
-  <link rel="alternate icon" href="/favicon.ico?v=${esc(env.VERSION || 'pr118-2026-10-02-aads')}">
-  <link rel="apple-touch-icon" href="/favicon.svg?v=${esc(env.VERSION || 'pr118-2026-10-02-aads')}">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=${esc(env.VERSION || 'pr119-2026-10-02-aads-rails')}">
+  <link rel="alternate icon" href="/favicon.ico?v=${esc(env.VERSION || 'pr119-2026-10-02-aads-rails')}">
+  <link rel="apple-touch-icon" href="/favicon.svg?v=${esc(env.VERSION || 'pr119-2026-10-02-aads-rails')}">
   <meta property="og:site_name" content="Threads Viewer">
   <meta property="og:type" content="${targetPost ? 'article' : 'profile'}">
   <meta property="og:title" content="${esc(ogTitle)}">
@@ -2673,7 +2673,7 @@ export function renderProfilePage(
   ${renderNoticeBar(env, lang, cleanUser, isPremium)}
 
   <main class="container">
-    ${rtbRails(env, isPremium)}${aadsEnabled(env) ? "" : adsterraRails(env, lang, isPremium)}
+    ${rtbRails(env, isPremium)}${aadsRails(env, lang, isPremium)}${aadsEnabled(env) ? "" : adsterraRails(env, lang, isPremium)}
     <div class="profile-card">
       <div class="profile-top-row">
         <div class="profile-title-block">
@@ -3739,9 +3739,9 @@ export function renderNotFoundPage(lang: Lang = "ru", origin = "https://threadsv
   <meta name="mitgo-verification" content="29cab922-c980-4a1e-befe-778cda341cad">
   <meta name="octoclick-verification" content="606e95d69781b66aad762b85526bb4eb">
   <meta name="octoclick-verification" content="d5d73c85da6094ca132849a4fc7b3a67">
-  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=pr118-2026-10-02-aads">
-  <link rel="alternate icon" href="/favicon.ico?v=pr118-2026-10-02-aads">
-  <link rel="apple-touch-icon" href="/favicon.svg?v=pr118-2026-10-02-aads">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=pr119-2026-10-02-aads-rails">
+  <link rel="alternate icon" href="/favicon.ico?v=pr119-2026-10-02-aads-rails">
+  <link rel="apple-touch-icon" href="/favicon.svg?v=pr119-2026-10-02-aads-rails">
   <script>
     (function(){
       var t = localStorage.getItem('threads_theme');
@@ -3988,7 +3988,7 @@ function renderShopShell(
   <meta property="og:title" content="${esc(opts.title)}">
   <meta property="og:description" content="${esc(opts.description)}">
   <meta property="og:type" content="website">
-  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=pr118-2026-10-02-aads">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=pr119-2026-10-02-aads-rails">
   <script>
     (function(){
       var t = localStorage.getItem("threads_theme");

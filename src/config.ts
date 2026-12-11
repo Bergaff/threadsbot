@@ -8,6 +8,8 @@ export interface Env {
   YANDEX_RTB_RIGHT?: string;
   /** pr111: баннеры Adsterra (ключи из кода баннера); пусто - места нет. Хост скрипта - ADSTERRA_HOST */
   AADS_MAIN?: string;
+  AADS_LEFT?: string;
+  AADS_RIGHT?: string;
   ADSTERRA_HOST?: string;
   ADSTERRA_728X90?: string;
   ADSTERRA_320X50?: string;
