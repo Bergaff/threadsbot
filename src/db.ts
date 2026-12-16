@@ -423,6 +423,15 @@ export class Database {
     };
   }
 
+  /** Распределение времени завершённых сессий браузера по задачам с момента включения учёта. */
+  async browserBreakdown24h(): Promise<Array<{ purpose: string; seconds: number; launches: number }>> {
+    const rows = await this.db.prepare(`SELECT substr(event_data,1,instr(event_data,'|')-1) purpose,
+      SUM(CAST(substr(event_data,instr(event_data,'|')+1) AS REAL)) seconds, COUNT(*) launches
+      FROM user_events WHERE event_type='browser_purpose' AND timestamp>? AND instr(event_data,'|')>0 GROUP BY purpose`)
+      .bind(since(86_400_000)).all<{purpose:string;seconds:number;launches:number}>();
+    return (rows.results || []).map(r => ({ purpose: String(r.purpose), seconds: Number(r.seconds) || 0, launches: Number(r.launches) || 0 }));
+  }
+
   /**
    * Честная статистика сайта (события с pr65). Всё считается из сырых событий,
    * без подстановок: если данных нет - возвращается 0 / пустой список.

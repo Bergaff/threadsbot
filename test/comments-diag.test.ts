@@ -189,7 +189,7 @@ describe("daily diagnostics", () => {
     const by = Object.fromEntries(r.checks.map((c) => [c.id, c]));
     expect(by.db.status).toBe("ok");
     expect(by.posts.status).toBe("ok");
-    expect(threadsMock.fetchCommentsByCode).toHaveBeenCalledWith(env, "zuck", "CODE9x", 10);
+    expect(threadsMock.fetchCommentsByCode).toHaveBeenCalledWith(env, "zuck", "CODE9x", 10, 0, "diagnostics");
     expect(by.comments.status).toBe("fail");
     expect(by.comments.detail).toContain("собрано 0");
     expect(r.ok).toBe(false);

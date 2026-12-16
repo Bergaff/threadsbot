@@ -59,7 +59,8 @@ export interface ProfileData {
 export interface Comment { author: string; text: string; avatar?: string; top?: number }
 export type ThreadsStatus = "ok" | "user_not_found" | "session_expired" | "no_posts" | "post_not_found" | "all_dead" | "browser_busy" | "service_error";
 type Account = { name: string; cookies: string; hourly_requests: number; hourly_reset: string };
-type Opened = { browser: any; context: BrowserContext; page: Page; startedAt: number };
+export type BrowserPurpose = "profile" | "more" | "bot_posts" | "comments" | "diagnostics" | "account_check" | "keepalive" | "tracking";
+type Opened = { browser: any; context: BrowserContext; page: Page; startedAt: number; purpose: BrowserPurpose };
 
 const FREE_BROWSER_INTERVAL_MS = 3_000;
 /** Эталонный публичный профиль для проверки живости сессии аккаунта-скрапера. */
@@ -184,7 +185,7 @@ function isBrowserRateLimit(error: unknown) {
   return value.includes("429") || /rate limit|too many requests|no browser available|unable to create new browser|reading 'accept'/i.test(value);
 }
 
-async function openBrowser(env: Env, account: Account): Promise<Opened> {
+async function openBrowser(env: Env, account: Account, purpose: BrowserPurpose): Promise<Opened> {
   for (let attempt = 0; attempt < 2; attempt++) {
     await waitForBrowserSlot(env);
     await logBrowser(env, "browser_launch");
@@ -192,6 +193,7 @@ async function openBrowser(env: Env, account: Account): Promise<Opened> {
     try {
       const { launch } = await import("@cloudflare/playwright");
       browser = await launch(env.BROWSER);
+      const startedAt = Date.now();
       const fp = fingerprintFor(account.name);
       const context = await browser.newContext({
         userAgent: fp.userAgent,
@@ -201,7 +203,7 @@ async function openBrowser(env: Env, account: Account): Promise<Opened> {
       });
       await addAccountCookies(context, account.cookies);
       const page = await context.newPage();
-      return { browser, context, page, startedAt: Date.now() };
+      return { browser, context, page, startedAt, purpose };
     } catch (error) {
       await browser?.close().catch(() => {});
       if (!isBrowserRateLimit(error)) throw error;
@@ -217,7 +219,12 @@ async function openBrowser(env: Env, account: Account): Promise<Opened> {
 async function closeBrowser(env: Env, opened?: Opened) {
   if (!opened) return;
   await opened.browser.close().catch(() => {});
-  await logBrowser(env, "browser_seconds", String((Date.now() - opened.startedAt) / 1000));
+  const seconds = String((Date.now() - opened.startedAt) / 1000);
+  if (!env.DB?.prepare) return;
+  const ts = iso();
+  // Один INSERT: общая метрика и разбивка относятся к одному запуску.
+  await env.DB.prepare("INSERT INTO user_events(user_id,event_type,event_data,timestamp) VALUES(0,'browser_seconds',?,?),(0,'browser_purpose',?,?)")
+    .bind(seconds, ts, `${opened.purpose}|${seconds}`, ts).run().catch(() => {});
 }
 
 // ============================
@@ -1703,7 +1710,7 @@ export async function fetchProfileWithPosts(
   env: Env,
   username: string,
   amount = 20,
-  opts: { browserOnly?: boolean } = {}
+  opts: { browserOnly?: boolean; browserPurpose?: BrowserPurpose } = {}
 ): Promise<{ data: ProfileData | null; status: ThreadsStatus; account?: string; error?: string }> {
   const tried: string[] = [];
   const state = await newVerdictState(env);
@@ -1766,7 +1773,7 @@ export async function fetchProfileWithPosts(
     let opened: Opened | undefined;
     try {
       await logSystem(env, "info", "scraper", `Запуск сбора @${username} через аккаунт [${account.name}]`);
-      opened = await openBrowser(env, account);
+      opened = await openBrowser(env, account, opts.browserPurpose || "profile");
 
       const capturedVideos: string[] = [];
       opened.page.on("response", (resp) => {
@@ -1838,7 +1845,7 @@ export async function fetchPosts(env: Env, username: string, mode: "text" | "img
     tried.push(account.name);
     let opened: Opened | undefined;
     try {
-      opened = await openBrowser(env, account);
+      opened = await openBrowser(env, account, "bot_posts");
       // pr92: как на сайте - посты и из DOM, и из JSON-ответов ленты (GraphQL + повтор запроса).
       // Раньше бот брал только видимые в DOM посты, и в Telegram их бывало 2-3 вместо 20.
       const feed = attachFeedCollector(opened.page, username);
@@ -1976,7 +1983,7 @@ export async function fetchComments(env: Env, username: string, index: number, a
     tried.push(account.name);
     let opened: Opened | undefined;
     try {
-      opened = await openBrowser(env, account);
+      opened = await openBrowser(env, account, "comments");
       const verdict = await checkProfile(opened.page, env, username);
       const outcome = await resolveVerdict(env, account, username, verdict, state);
       // Комментарии доступны только через браузер: HTTP-фолбэк их не отдаёт,
@@ -2050,7 +2057,7 @@ export type CommentsResult = {
  * expected - число ответов по счётчику поста (true = «есть, число неизвестно»).
  * Если собрано пусто или заметно меньше счётчика, пробуем второй аккаунт и отдаём лучший результат.
  */
-export async function fetchCommentsByCode(env: Env, username: string, code: string, amount = 30, expected: number | boolean = 0): Promise<CommentsResult> {
+export async function fetchCommentsByCode(env: Env, username: string, code: string, amount = 30, expected: number | boolean = 0, purpose: "comments" | "diagnostics" = "comments"): Promise<CommentsResult> {
   const cleanUser = username.toLowerCase().replace(/^@/, "");
   const expectedList = typeof expected === "number" ? Math.max(0, Math.floor(expected) || 0) : expected ? 1 : 0;
   /** Уточняется по странице поста (pr101): счётчик самого поста, а не число из ленты */
@@ -2084,7 +2091,7 @@ export async function fetchCommentsByCode(env: Env, username: string, code: stri
     tried.push(account.name);
     let opened: Opened | undefined;
     try {
-      opened = await openBrowser(env, account);
+      opened = await openBrowser(env, account, purpose);
       const rc = attachReplyCollector(opened.page, code, cleanUser);
       const url = `${BASE(env)}/@${cleanUser}/post/${code}`;
       const resp = await opened.page.goto(url, { waitUntil: "domcontentloaded", timeout: 30_000 });
@@ -2192,7 +2199,7 @@ export async function probeAccount(env: Env, name: string): Promise<{ name: stri
   let opened: Opened | undefined;
   try {
     await logSystem(env, "info", "probe", `Запуск теста сессии для [${name}] в браузере Threads...`);
-    opened = await openBrowser(env, account);
+    opened = await openBrowser(env, account, "account_check");
 
     // Тестируем на эталонном публичном профиле, который гарантированно существует.
     // Используем ту же логику вердиктов, что и боевой скрапер, чтобы тест не расходился с реальностью.
@@ -2254,7 +2261,7 @@ export async function refreshAccountCookies(
 
   let opened: Opened | undefined;
   try {
-    opened = await openBrowser(env, account);
+    opened = await openBrowser(env, account, "keepalive");
 
     // Проверяем сессию тем же структурным способом, что и боевой скрапер.
     // Раньше здесь был только isLoginUrl(page.url()) после захода на главную, но

@@ -1,3 +1,4 @@
+import { formatBrowserBreakdown } from "./browserMetrics";
 import { DIAG_USERNAME, parseHistory, parseReport, runDiagnostics, sendDiagToAdmins, type DiagHistoryItem, type DiagReport } from "./diagnostics";
 import { adminPassword, type Env } from "./config";
 import { Database, type SiteTruth } from "./db";
@@ -1240,7 +1241,6 @@ function renderTruthSections(env: Env, t: SiteTruth, analytics: any, retention: 
   const scr = t.scrape.profile || { total: 0, ok: 0, notFound: 0, failed: 0, posts: 0, ms: { count: 0, median: 0, p95: 0, max: 0 } };
   const more = t.scrape.more || { total: 0, ok: 0, notFound: 0, failed: 0, posts: 0, ms: { count: 0, median: 0, p95: 0, max: 0 } };
   const cmt = t.scrape.comments || { total: 0, ok: 0, notFound: 0, failed: 0, posts: 0, ms: { count: 0, median: 0, p95: 0, max: 0 } };
-  const apiFromCache = Math.max(0, t.api24h - scr.total);
 
   const robotsByKind = Object.entries(t.robots24h.byKind).sort((a, b) => b[1] - a[1])
     .map(([k, c]) => `<div>- ${esc(ROBOT_KIND_LABEL[k] || k)}: <b>${c}</b></div>`).join("") || "<div>- нет</div>";
@@ -1288,7 +1288,7 @@ function renderTruthSections(env: Env, t: SiteTruth, analytics: any, retention: 
           <div class="stat-label" style="font-weight:700;color:#38bdf8;">Что делали люди</div>
           <div class="stat-value">${t.api24h + t.more24h + t.comments24h} <span style="font-size:0.85rem;color:#888;">запросов данных</span></div>
           <div style="font-size:0.78rem;color:#888;margin-top:6px;line-height:1.5;">
-            <div>- Лента профиля (API): ${t.api24h}, из них из кэша ≈${apiFromCache}, через браузер ${scr.total}</div>
+            <div>- Лента профиля (API): ${t.api24h}, обработано без ответа из серверного кэша: ${scr.total} (HTTP или браузер)</div>
             <div>- «Загрузить ещё посты»: ${t.more24h}</div>
             <div>- Открытий комментариев: ${t.comments24h}</div>
           </div>
@@ -1323,26 +1323,26 @@ function renderTruthSections(env: Env, t: SiteTruth, analytics: any, retention: 
         ${statBox("Первая загрузка профиля", `${scr.total}`, `успешно ${scr.ok} (${pct(scr.ok, scr.total)}), не найдено ${scr.notFound}, ошибок ${scr.failed}`, scr.failed > scr.ok ? "#f87171" : "")}
         ${statBox("Ожидание человека (медиана)", fmtMs(scr.ms.median, scr.ms.count), `p95: ${fmtMs(scr.ms.p95, scr.ms.count)}, макс: ${fmtMs(scr.ms.max, scr.ms.count)}`)}
         ${statBox("Постов за загрузку (в среднем)", scr.ok ? (scr.posts / scr.ok).toFixed(1) : "-", "цель - 20")}
-        ${statBox("«Загрузить ещё» через браузер", `${more.total}`, `успешно ${more.ok}, ошибок ${more.failed}; медиана ${fmtMs(more.ms.median, more.ms.count)}`)}
+        ${statBox("«Загрузить ещё» (без серверного кэша)", `${more.total}`, `успешно ${more.ok}, ошибок ${more.failed}; медиана ${fmtMs(more.ms.median, more.ms.count)}`)}
         ${statBox("Комментарии через браузер", `${cmt.total}`, `успешно ${cmt.ok}, ошибок ${cmt.failed}, не найдено ${cmt.notFound}; медиана ${fmtMs(cmt.ms.median, cmt.ms.count)}`, cmt.failed > cmt.ok ? "#f87171" : "")}
       </div>
       ${renderScrapeErrors(t)}
       <div style="font-size:0.74rem;color:#777;margin-top:6px;line-height:1.5;">
-        Считаются только запросы людей, которые реально запускали браузер. Ответы из кэша сюда не входят. Время - от запроса пользователя до ответа сервера.
+        Загрузки профиля могут выполняться как через HTTP, так и через браузер; запросы из серверного кэша сюда не входят. Время - от запроса пользователя до ответа сервера.
       </div>
     </section>
 
     <section class="admin-card">
       <div class="admin-card-title">Скорость ответа</div>
       <div class="stats-grid">
-        ${statBox("Сайт из кэша: медиана (24ч)", fmtMs(t.webMs.median, t.webMs.count), `p95: ${fmtMs(t.webMs.p95, t.webMs.count)}, макс: ${fmtMs(t.webMs.max, t.webMs.count)}, замеров: ${t.webMs.count}`, "#4ade80")}
-        ${statBox("Сайт: первая загрузка через браузер", fmtMs(scr.ms.median, scr.ms.count), `p95: ${fmtMs(scr.ms.p95, scr.ms.count)}, замеров: ${scr.ms.count}`, "#fbbf24")}
+        ${statBox("Сайт: серверное время ответа (24ч)", fmtMs(t.webMs.median, t.webMs.count), `p95: ${fmtMs(t.webMs.p95, t.webMs.count)}, макс: ${fmtMs(t.webMs.max, t.webMs.count)}, замеров: ${t.webMs.count}`, "#4ade80")}
+        ${statBox("Сайт: первая загрузка (HTTP или браузер)", fmtMs(scr.ms.median, scr.ms.count), `p95: ${fmtMs(scr.ms.p95, scr.ms.count)}, замеров: ${scr.ms.count}`, "#fbbf24")}
         ${statBox("Telegram-бот: медиана (24ч)", fmtMs(t.botMs24h.median, t.botMs24h.count), `p95: ${fmtMs(t.botMs24h.p95, t.botMs24h.count)}, макс: ${fmtMs(t.botMs24h.max, t.botMs24h.count)}, замеров: ${t.botMs24h.count}`)}
         ${statBox("Telegram-бот: медиана (7д)", fmtMs(t.botMs7d.median, t.botMs7d.count), `p95: ${fmtMs(t.botMs7d.p95, t.botMs7d.count)}, замеров: ${t.botMs7d.count}`)}
       </div>
       <div style="font-size:0.74rem;color:#777;margin-top:6px;line-height:1.5;">
         Медиана - половина запросов быстрее этого значения; p95 - 95% запросов быстрее. В отличие от среднего, один долгий запрос эти цифры не искажает.
-        Сайт: только люди, страницы и API без Edge-кэша (из Edge-кэша ответ почти мгновенный и не замеряется).
+        Сайт: замеренные ответы страниц и API без Edge-кэша; обработка профиля может идти через HTTP или браузер.
       </div>
     </section>
 
@@ -1401,7 +1401,7 @@ function renderTruthSections(env: Env, t: SiteTruth, analytics: any, retention: 
 }
 
 async function renderDashboardPage(env: Env, db: Database, statsFlash = ""): Promise<Response> {
-  const [counts, stats, system, analytics, retention, truth, statsAccess, diagRaw, diagHistRaw, rollyRows, indexNowRaw, maintenance] = await Promise.all([
+  const [counts, stats, system, analytics, retention, truth, statsAccess, diagRaw, diagHistRaw, rollyRows, indexNowRaw, maintenance, browserBreakdown] = await Promise.all([
     db.accountCounts(),
     db.accountStats() as Promise<any[]>,
     db.systemStats(),
@@ -1414,6 +1414,7 @@ async function renderDashboardPage(env: Env, db: Database, statsFlash = ""): Pro
     db.rollypayRecent(20).catch(() => []),
     db.state(0, "indexnow_last").catch(() => null),
     getMaintenance(env, { fresh: true }).catch(() => null),
+    db.browserBreakdown24h().catch(() => null),
   ]);
   const workingAccounts24h = Object.values(truth.accounts).filter(a => a.ok > 0).length;
 
@@ -1575,6 +1576,8 @@ async function renderDashboardPage(env: Env, db: Database, statsFlash = ""): Pro
           <div class="stat-label">Время браузера 24ч</div>
           <div class="stat-value">${(system.browserSeconds24h / 60).toFixed(1)} мин</div>
           <div style="font-size:0.72rem;color:#888;margin-top:4px;">запусков: ${system.browserLaunches24h}, отказов Cloudflare (429): ${system.browser42924h}</div>
+          <div style="font-size:0.72rem;color:#888;margin-top:4px;">${esc(formatBrowserBreakdown(browserBreakdown))}</div>
+          <div style="font-size:0.72rem;color:#888;margin-top:4px;">Разбивка только для сессий, завершённых после обновления; прежнее время в неё не входит. Служебная оценка, не счёт Cloudflare.</div>
         </div>
         <div class="stat-item">
           <div class="stat-label">Подписки</div>

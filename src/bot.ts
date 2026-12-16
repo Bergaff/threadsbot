@@ -1,3 +1,4 @@
+import { formatBrowserBreakdown } from "./browserMetrics";
 import { adminIds, isAdmin, LIMITS, type Env } from "./config";
 import { Database } from "./db";
 import { LANGUAGE_NAMES, languages, text } from "./i18n";
@@ -102,7 +103,7 @@ const id=await this.db.createTicket(m.from!.id,m.from!.username||String(m.from!.
   await this.sendOperationalReport(m.chat.id);
  }
  private async sendOperationalReport(cid:number){
-  const [analytics,system,counts,subscribers,accounts,botLat,webLat,payments]=await Promise.all([
+  const [analytics,system,counts,subscribers,accounts,botLat,webLat,payments,browserBreakdown]=await Promise.all([
     this.db.analytics(),
     this.db.systemStats(),
     this.db.accountCounts(),
@@ -110,14 +111,15 @@ const id=await this.db.createTicket(m.from!.id,m.from!.username||String(m.from!.
     this.db.accountStats(),
     this.db.botLatencyStats(),
     this.db.webLatencyStats(),
-    this.db.paymentSummary24h().catch(()=>null)
+    this.db.paymentSummary24h().catch(()=>null),
+    this.db.browserBreakdown24h().catch(()=>null)
   ]);
   const browserMinutes=system.browserSeconds24h/60;
   const projectedHours=system.browserSeconds24h*30/3600;
   const estimatedBrowserOverage=Math.max(0,projectedHours-10)*0.09;
   const unhealthy=(accounts as any[]).filter(a=>!a.is_alive||a.last_error);
   const accountProblems=unhealthy.length?unhealthy.slice(0,8).map(a=>`${a.is_alive?'🟡':'🔴'} ${esc(a.name)} — ${esc(String(a.last_error||'disabled').slice(0,100))}`).join('\n'):'✅ No account errors';
-  const value=`📋 <b>Operational report</b>\n🕐 ${new Date().toISOString().slice(0,19).replace('T',' ')} UTC\n\n👥 <b>Users</b>\nTotal: ${system.totalUsers} | New 24h: ${analytics.newUsers}\nDAU: ${analytics.dau} | Active 7d: ${analytics.active7d}\nFree limits hit: ${analytics.exhausted}\n\n📨 <b>Requests, 24h</b>\nTotal: ${analytics.totalRequests} (Bot: ${analytics.botRequests} | Web: ${analytics.webRequests})\n• Bot: Text: ${analytics.text} | Screens: ${analytics.img} | Comments: ${analytics.comments}\n• Web: page views (human-like): ${analytics.webViews} | API: ${analytics.webApi} | More: ${analytics.webMore} | Comments: ${analytics.webComments}\nCache entries now: ${system.cacheEntries}\nQueue processing now: ${system.processingUpdates}\n\n⚡ <b>Response time, 24h</b>\n• TG bot: avg ${botLat.avg24h > 0 ? botLat.avg24h + 's' : '-'} (min ${botLat.min24h}s, max ${botLat.max24h}s, ${botLat.count24h} reqs)\n• Website (server, cache misses): avg ${webLat.avg24h > 0 ? webLat.avg24h + 's' : '-'} (min ${webLat.min24h}s, max ${webLat.max24h}s, ${webLat.count24h} reqs)\n\n🌐 <b>Browser Run, 24h</b>\nLaunches: ${system.browserLaunches24h} | 429: ${system.browser42924h}\nBrowser time: ${browserMinutes.toFixed(1)} min\n30d projection: ${projectedHours.toFixed(1)} h\nPaid-plan browser overage estimate: $${estimatedBrowserOverage.toFixed(2)} + $5 base\n\n🤖 <b>Threads accounts</b>\nAlive: ${counts.alive||0}/${counts.enabled||0} enabled (${counts.total} total)\nAll-time requests: ${system.accountRequests} | Posts: ${system.postsSent} | Errors: ${system.accountErrors}\nCurrent hourly usage: ${system.hourlyRequests}\n${accountProblems}\n\n💳 <b>Business</b>\nActive subscriptions: ${subscribers.length} | New 24h: ${analytics.newSubs}\n${formatPaymentSummary(payments)}\n\n🆘 <b>Moderation</b>\nOpen tickets: ${system.openTickets} | Answered 24h: ${system.answeredTickets24h}\nBanned users: ${system.banned}`;
+  const value=`📋 <b>Operational report</b>\n🕐 ${new Date().toISOString().slice(0,19).replace('T',' ')} UTC\n\n👥 <b>Users</b>\nTotal: ${system.totalUsers} | New 24h: ${analytics.newUsers}\nDAU: ${analytics.dau} | Active 7d: ${analytics.active7d}\nFree limits hit: ${analytics.exhausted}\n\n📨 <b>Requests, 24h</b>\nTotal: ${analytics.totalRequests} (Bot: ${analytics.botRequests} | Web: ${analytics.webRequests})\n• Bot: Text: ${analytics.text} | Screens: ${analytics.img} | Comments: ${analytics.comments}\n• Web: page views (human-like): ${analytics.webViews} | API: ${analytics.webApi} | More: ${analytics.webMore} | Comments: ${analytics.webComments}\nCache entries now: ${system.cacheEntries}\nQueue processing now: ${system.processingUpdates}\n\n⚡ <b>Response time, 24h</b>\n• TG bot: avg ${botLat.avg24h > 0 ? botLat.avg24h + 's' : '-'} (min ${botLat.min24h}s, max ${botLat.max24h}s, ${botLat.count24h} reqs)\n• Website (server, cache misses): avg ${webLat.avg24h > 0 ? webLat.avg24h + 's' : '-'} (min ${webLat.min24h}s, max ${webLat.max24h}s, ${webLat.count24h} reqs)\n\n🌐 <b>Browser Run, 24h</b>\nLaunches: ${system.browserLaunches24h} | 429: ${system.browser42924h}\nBrowser time: ${browserMinutes.toFixed(1)} min\n${esc(formatBrowserBreakdown(browserBreakdown))}\nРазбивка только для сессий после обновления; оценка, не счёт Cloudflare.\n30d projection: ${projectedHours.toFixed(1)} h\nPaid-plan browser overage estimate: $${estimatedBrowserOverage.toFixed(2)} + $5 base\n\n🤖 <b>Threads accounts</b>\nAlive: ${counts.alive||0}/${counts.enabled||0} enabled (${counts.total} total)\nAll-time requests: ${system.accountRequests} | Posts: ${system.postsSent} | Errors: ${system.accountErrors}\nCurrent hourly usage: ${system.hourlyRequests}\n${accountProblems}\n\n💳 <b>Business</b>\nActive subscriptions: ${subscribers.length} | New 24h: ${analytics.newSubs}\n${formatPaymentSummary(payments)}\n\n🆘 <b>Moderation</b>\nOpen tickets: ${system.openTickets} | Answered 24h: ${system.answeredTickets24h}\nBanned users: ${system.banned}`;
   await this.tg.sendMessage(cid,value);
  }
  private async username(m:TgMessage,raw:string){const username=parseThreadsUsername(raw),uid=m.from!.id,lang=await this.lang(uid);if(!username){await this.tg.sendMessage(m.chat.id,text("invalid_username",lang));return}const access=await this.access(uid);if(!access.ok){await this.db.logEvent(uid,"free_exhausted",access.kind);await this.buttons(m.chat.id,`${access.note}\n\n<b>${text("subscribe_unlocks",lang)}</b>`,kb([[{text:text("subscribe_btn",lang),callback_data:"sub:choose"}],[siteProfileButton(this.env,username,lang,"limit")]]));return}const [limited,counts]=await Promise.all([this.db.rateLimit(uid),this.db.accountCounts()]);if(limited){await this.tg.sendMessage(m.chat.id,`⏳ ${limited}`);return}if(!counts.alive){await this.alert("Все аккаунты мертвы!");await this.tg.sendMessage(m.chat.id,text("no_accounts",lang));return}await this.buttons(m.chat.id,`🔍 <b>@${esc(username)}</b> — ${text("format",lang)}:${access.note?`\n${access.note}`:""}`,kb([[{text:text("text_btn",lang),callback_data:`text:${username}:0`},{text:text("screens_btn",lang),callback_data:`img:${username}:0`}]])) }
@@ -336,7 +338,7 @@ const id=await this.db.createTicket(m.from!.id,m.from!.username||String(m.from!.
  }
  /** pr92: текстовый режим собирает посты тем же сборщиком, что и сайт, и обновляет кеш сайта */
  private async fetchTextPosts(username:string,amount:number):Promise<{data:Post[]|null;status:string;error?:string}>{
-   const r=await fetchProfileWithPosts(this.env,username,amount);
+   const r=await fetchProfileWithPosts(this.env,username,amount,{browserPurpose:"bot_posts"});
    if(r.status!=="ok"||!r.data)return{data:null,status:r.status,error:r.error};
    const existing=await this.db.cache<any>(username,"web_profile").catch(()=>null);
    const merged=mergeIntoWebProfile(existing,r.data,username);

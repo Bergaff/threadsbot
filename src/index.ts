@@ -1022,7 +1022,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         let morePromise = inFlightProfileFetches.get(flightKey);
         if (!morePromise) {
           await logSystem(env, "info", "api", `[API_MORE] @${username}: догружаем посты (есть ${have}, цель ${target})`);
-          morePromise = fetchProfileWithPosts(env, username, target);
+          morePromise = fetchProfileWithPosts(env, username, target, { browserPurpose: "more" });
           inFlightProfileFetches.set(flightKey, morePromise);
           morePromise.finally(() => inFlightProfileFetches.delete(flightKey));
         }
@@ -1194,7 +1194,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         }
 
         const fetched = await fetchPromise;
-        // Время, которое человек ждал первую загрузку профиля через браузер, - отдельная метрика
+        // Время первой загрузки профиля без серверного кеша (HTTP или браузер).
         if (!isAdmin) {
           ctx.waitUntil(trackScrape(env, "profile", fetched.status, fetched.data?.posts?.length || 0, Date.now() - reqStart, `@${username}`, fetched.error || "").catch(() => {}));
         }
@@ -1612,7 +1612,7 @@ export default {
           if (authorsToPoll.length && env.BROWSER) {
             const tg = new Telegram(env.TELEGRAM_TOKEN);
             for (const item of authorsToPoll) {
-              const fetched = await fetchProfileWithPosts(env, item.username, 3);
+              const fetched = await fetchProfileWithPosts(env, item.username, 3, { browserPurpose: "tracking" });
               if (fetched.status === "ok" && fetched.data?.posts?.length) {
                 const newest = fetched.data.posts[0];
                 const newPostId = String(newest.id || newest.date || newest.text.slice(0, 32));

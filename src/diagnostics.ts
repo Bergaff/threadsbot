@@ -109,7 +109,7 @@ export async function runDiagnostics(env: Env, trigger: "cron" | "manual" = "cro
   } else if (alive === 0) {
     add({ id: "posts", name: "Загрузка постов", status: "fail", ms: 0, detail: "нет живых аккаунтов - браузерная загрузка невозможна" });
   } else {
-    const r = await timed(() => fetchProfileWithPosts(env, DIAG_USERNAME, 10, { browserOnly: true }));
+    const r = await timed(() => fetchProfileWithPosts(env, DIAG_USERNAME, 10, { browserOnly: true, browserPurpose: "diagnostics" }));
     const f = r.value;
     posts = f?.data?.posts || [];
     const viaHttp = f?.data?.source === "http";
@@ -131,7 +131,7 @@ export async function runDiagnostics(env: Env, trigger: "cron" | "manual" = "cro
     if (!pick) {
       add({ id: "comments", name: "Комментарии", status: posts.length ? "warn" : "skip", ms: 0, detail: posts.length ? "среди загруженных постов нет поста с кодом и ответами" : "посты не загрузились - проверять не на чем" });
     } else {
-      const r = await timed(() => fetchCommentsByCode(env, DIAG_USERNAME, pick.code, 10));
+      const r = await timed(() => fetchCommentsByCode(env, DIAG_USERNAME, pick.code, 10, 0, "diagnostics"));
       const f = r.value;
       const n = f?.data?.length || 0;
       let status: DiagStatus, detail: string;
