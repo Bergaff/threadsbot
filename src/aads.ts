@@ -58,8 +58,9 @@ export const AADS_CSS = `
   .aads-rails, .aads-rail { display: none; }
   @media (min-width: 1024px) {
     .aads-rails { display: block; position: relative; height: 0; }
-    .aads-rail { --rail-w: clamp(160px, calc((100vw - 100%) / 2 - 40px), 300px); display: block; position: absolute; top: 0; width: var(--rail-w); overflow: hidden; z-index: 5; }
-    .aads-rail-left { left: calc(16px - (100vw - 100%) / 2); }
-    .aads-rail-right { right: calc(16px - (100vw - 100%) / 2); }
+    /* Лента ограничена 620px: баннеры остаются вне неё и не занимают место на мобильных. */
+    .aads-rail { --rail-w: clamp(160px, calc((100vw - 620px) / 2 - 32px), 300px); display: block; position: fixed; top: 72px; width: var(--rail-w); max-height: calc(100vh - 80px); overflow: hidden; z-index: 5; }
+    .aads-rail-left { left: 16px; }
+    .aads-rail-right { right: 16px; }
   }
 `;

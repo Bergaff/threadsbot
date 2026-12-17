@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { aadsRails, aadsConfig } from "../src/aads";
+import { aadsRails, aadsConfig, AADS_CSS } from "../src/aads";
 import { renderHomePage, renderProfilePage } from "../src/web";
 import type { Env } from "../src/config";
 const env = (extra: object = {}) => ({ AADS_MAIN:"2465143", AADS_LEFT:"2465145", AADS_RIGHT:"2465146", ...extra }) as Env;
@@ -36,6 +36,14 @@ describe("AADS боковые баннеры", () => {
     expect(boxes.map(b => b.iframe.src)).toEqual(["https://acceptable.a-ads.com/2465145/?size=Adaptive", "https://acceptable.a-ads.com/2465146/?size=Adaptive"]);
     change(); expect(boxes.every(b => !!b.iframe)).toBe(true);
     media.matches = false; change(); expect(boxes.map(b => b.iframe)).toEqual([null,null]);
+  });
+  it("закрепляет боковые блоки за пределами центральной ленты только на широких экранах", () => {
+    expect(AADS_CSS).toContain("@media (min-width: 1024px)");
+    expect(AADS_CSS).toMatch(/\.aads-rail \{[^}]*position: fixed;[^}]*top: 72px;/);
+    expect(AADS_CSS).toContain("calc((100vw - 620px) / 2 - 32px)");
+    expect(AADS_CSS).toContain(".aads-rail-left { left: 16px; }");
+    expect(AADS_CSS).toContain(".aads-rail-right { right: 16px; }");
+    expect(AADS_CSS).toContain(".aads-rails, .aads-rail { display: none; }");
   });
   it("в конфигурации деплоя оба боковых ID", async () => {
     // @ts-ignore
