@@ -1317,6 +1317,11 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const cacheV2Key = cacheV2 && postCode ? await commentToken("post",username,postCode) : "";
       if (!refresh && cacheV2 && postCode) {
         const saved = await db.cacheStale<CommentCacheEntry>(cacheV2Key, "comments_v2", 3 * 60 * 60_000).catch(() => null);
+        if (saved?.data.kind === "invalid") {
+          const restricted = saved.data.invalidStatus === "access_restricted";
+          return Response.json({ok:false, status:restricted ? "access_restricted" : "post_not_found", error:restricted ? "Ответы ограничены автором" : "Пост не найден в Threads"},
+            {status:restricted ? 403 : 404, headers:{"cache-control":"no-store"}});
+        }
         if (saved && commentCacheUsable(saved.data, saved.ageMs, expectedReplies, env)) {
           trackLatency(cmtTrack.isAdmin, cmtTrack.cls);
           return Response.json(commentCacheBody({...saved.data, expected:Math.max(saved.data.expected || 0, expectedReplies)}), {headers:{"cache-control":"no-store"}});
@@ -1435,6 +1440,16 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
             const entry = classifyCommentCache(fetched);
             if (postCode && entry && commentCacheTtl(env, entry.kind) > 0) {
               await db.setCommentCache(cacheV2Key, entry, commentFetchStartedAt, commentCacheTtl(env, "complete") * 1000).catch(() => {});
+            }
+            // Параллельный запрос мог обнаружить запрет после начала этого сбора.
+            // Проверка уменьшает окно гонки, но не отзывает уже выданные ответы.
+            if (postCode) {
+              const current = await db.cacheStale<CommentCacheEntry>(cacheV2Key, "comments_v2", 3 * 60 * 60_000).catch(() => null);
+              if (current?.data.kind === "invalid") {
+                const restricted = current.data.invalidStatus === "access_restricted";
+                return Response.json({ok:false, status:restricted ? "access_restricted" : "post_not_found", error:restricted ? "Ответы ограничены автором" : "Пост не найден в Threads"},
+                  {status:restricted ? 403 : 404, headers:{"cache-control":"no-store"}});
+              }
             }
             const retryAfter = refreshUntil ? Math.max(0, Math.ceil((refreshUntil - Date.now()) / 1000)) : 0;
             if (entry) return Response.json({...commentCacheBody(entry), cached:false, ...(retryAfter ? {retryAfter} : {})}, {headers:{"cache-control":"no-store"}});

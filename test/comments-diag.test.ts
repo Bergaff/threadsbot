@@ -220,6 +220,32 @@ describe("/api/comments", () => {
     expect((await worker.fetch(request("&refresh=1"),env,ctx)).status).toBe(403);
     expect((await worker.fetch(request(),env,ctx)).status).toBe(403);
   });
+  it("v2: известный запрет возвращается без нового запуска браузера",async()=>{
+    const {env}=makeEnv(); env.COMMENTS_CACHE_V2="1";
+    threadsMock.fetchCommentsByCode.mockResolvedValueOnce({status:"access_restricted",data:null});
+    const req=()=>new Request("https://threadsviewer.online/api/comments/zuck/1?code=DeniedPost123",{headers:{"cf-connecting-ip":"203.0.113.22"}});
+    expect((await worker.fetch(req(),env,ctx)).status).toBe(403);
+    env.BROWSER=undefined;
+    expect((await worker.fetch(req(),env,ctx)).status).toBe(403);
+    expect(threadsMock.fetchCommentsByCode).toHaveBeenCalledTimes(1);
+  });
+  it("v2: старый параллельный сбор не выдаётся после обнаруженного ограничения",async()=>{
+    const {env}=makeEnv(); env.COMMENTS_CACHE_V2="1";
+    let finish!: (value:any)=>void;
+    threadsMock.fetchCommentsByCode.mockImplementationOnce(()=>new Promise(r=>{finish=r;}))
+      .mockResolvedValueOnce({status:"access_restricted",data:null});
+    const url="https://threadsviewer.online/api/comments/zuck/1?code=RacePost123&r=1";
+    const request=(suffix="")=>new Request(url+suffix,{headers:{"cf-connecting-ip":"203.0.113.21"}});
+    const older=worker.fetch(request(),env,ctx);
+    for(let i=0;i<50&&!finish;i++) await new Promise(r=>setTimeout(r,0));
+    expect(finish).toBeDefined();
+    await new Promise(r=>setTimeout(r,3));
+    const denied=await worker.fetch(request("&refresh=1"),env,ctx);
+    expect(denied.status).toBe(403);
+    finish({status:"ok",data:[{author:"a",text:"stale"}],expected:1,expectedConfirmed:true});
+    const result=await older; expect(result.status).toBe(403);
+    expect(JSON.stringify(await result.json())).not.toContain("stale");
+  });
   it("v2: одновременные обычный запрос и refresh могут ожидать один сбор",async()=>{
     const {env}=makeEnv(); env.COMMENTS_CACHE_V2="1"; env.COMMENTS_SINGLEFLIGHT="1";
     let finish!: (value:any)=>void; threadsMock.fetchCommentsByCode.mockImplementationOnce(()=>new Promise(r=>{finish=r;}));
@@ -250,7 +276,7 @@ describe("/api/comments", () => {
     await worker.fetch(new Request(url),env,ctx);
     expect((await worker.fetch(new Request(url+"&refresh=1"),env,ctx)).status).toBe(404);
     expect((await worker.fetch(new Request(url),env,ctx)).status).toBe(404);
-    expect(threadsMock.fetchCommentsByCode).toHaveBeenCalledTimes(3);
+    expect(threadsMock.fetchCommentsByCode).toHaveBeenCalledTimes(2);
   });
   it("without a code falls back to the old index-based path", async () => {
     const { env } = makeEnv();
