@@ -47,12 +47,21 @@ export async function claimWatchLink(db:D1Database, token:string, telegramUserId
 /** Исходная сессия подтверждает код; неправильный код блокирует намерение после пяти попыток. */
 export async function confirmWatchLink(db:D1Database, token:string, ownerId:string, code:string, now:number):Promise<{telegramUserId:number;author:string;stableAuthorId:string|null}|null> {
   if(!validToken(token)||!ownerId||!/^\d{6}$/.test(code)||!validTime(now))return null;
-  const row=await db.prepare(`UPDATE commerce_watch_link_intents SET
-      state=CASE WHEN code_hash=? THEN 'consumed' WHEN attempts+1>=5 THEN 'locked' ELSE state END,
+  const codeHash=await hash(`${token}:${code}`), tokenHash=await hash(token);
+  // Связь и погашение выполняются одним batch: при конфликте чужой учётной записи
+  // намерение не погашается и ни одна из сторон не перепривязывается автоматически.
+  const result=await db.batch([
+    db.prepare(`INSERT INTO commerce_watch_links(owner_id,telegram_user_id,created_ms)
+      SELECT owner_id,telegram_user_id,? FROM commerce_watch_link_intents
+      WHERE token_hash=? AND owner_id=? AND code_hash=? AND state='claimed' AND expires_ms>?
+      ON CONFLICT DO NOTHING`).bind(now,tokenHash,ownerId,codeHash,now),
+    db.prepare(`UPDATE commerce_watch_link_intents SET
+      state=CASE WHEN code_hash=? AND EXISTS (SELECT 1 FROM commerce_watch_links l WHERE l.owner_id=commerce_watch_link_intents.owner_id AND l.telegram_user_id=commerce_watch_link_intents.telegram_user_id)
+        THEN 'consumed' WHEN attempts+1>=5 THEN 'locked' ELSE state END,
       attempts=attempts+1
-    WHERE token_hash=? AND owner_id=? AND state='claimed' AND expires_ms>?
-    RETURNING state,telegram_user_id,author,stable_author_id`)
-    .bind(await hash(`${token}:${code}`),await hash(token),ownerId,now)
-    .first<{state:string;telegram_user_id:number;author:string;stable_author_id:string|null}>();
+      WHERE token_hash=? AND owner_id=? AND state='claimed' AND expires_ms>?
+      RETURNING state,telegram_user_id,author,stable_author_id`).bind(codeHash,tokenHash,ownerId,now),
+  ]);
+  const row=result[1]?.results?.[0] as {state:string;telegram_user_id:number;author:string;stable_author_id:string|null}|undefined;
   return row?.state==='consumed'?{telegramUserId:row.telegram_user_id,author:row.author,stableAuthorId:row.stable_author_id}:null;
 }

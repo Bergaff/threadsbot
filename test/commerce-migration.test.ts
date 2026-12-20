@@ -13,7 +13,7 @@ c.execute("INSERT INTO subscriptions(user_id,expires_at,total_paid,payments_coun
 sql=open('migrations/0002_commerce_foundation.sql',encoding='utf-8').read()
 c.executescript(sql)
 c.executescript(sql)
-for p in ['migrations/0003_watch_link_intents.sql','migrations/0004_commerce_integrity.sql']:
+for p in ['migrations/0003_watch_link_intents.sql','migrations/0004_commerce_integrity.sql','migrations/0005_commerce_sessions.sql','migrations/0006_commerce_watch_links.sql']:
   extra=open(p,encoding='utf-8').read();c.executescript(extra);c.executescript(extra)
 assert c.execute('SELECT total_paid,payments_count FROM subscriptions WHERE user_id=1').fetchone()==(129,1)
 c.execute("INSERT INTO commerce_orders VALUES(?,?,?,?,?,?,?,?,?,?,?)",('o1','owner','watch',9900,'RUB','v1','{}','a','created','2026-01-01','2026-01-01'))

@@ -12,17 +12,25 @@ const dirs:string[]=[];
 afterEach(()=>{for(const d of dirs.splice(0))rmSync(d,{recursive:true,force:true});});
 function fixture():D1Database {
  const dir=mkdtempSync(join(tmpdir(),"watch-test-"));dirs.push(dir);const path=join(dir,"test.sqlite");
- execFileSync("python3",["-c","import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.executescript(open('migrations/0003_watch_link_intents.sql').read());c.close()",path]);
+ const init="import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); [c.executescript(open(x).read()) for x in ['migrations/0003_watch_link_intents.sql','migrations/0005_commerce_sessions.sql','migrations/0006_commerce_watch_links.sql']];c.executemany('INSERT INTO commerce_owners VALUES(?,0)',[('owner',),('owner-1',),('owner-2',)]);c.commit();c.close()";
+ execFileSync("python3",["-c",init,path]);
  const code=String.raw`
 import sys,sqlite3,json
-c=sqlite3.connect(sys.argv[1]);c.row_factory=sqlite3.Row
-cur=c.execute(sys.argv[2],json.loads(sys.argv[3]));row=cur.fetchone() if cur.description else None
-c.commit();print(json.dumps({'row':dict(row) if row else None,'changes':c.total_changes}))
+c=sqlite3.connect(sys.argv[1]);c.execute('PRAGMA foreign_keys=ON');c.row_factory=sqlite3.Row
+items=json.loads(sys.argv[2]);out=[]
+try:
+ c.execute('BEGIN')
+ for item in items:
+  cur=c.execute(item['sql'],item['args']);rows=[dict(x) for x in cur.fetchall()] if cur.description else []
+  out.append({'results':rows,'meta':{'changes':max(0,cur.rowcount)}})
+ c.commit();print(json.dumps(out))
+except: c.rollback();raise
 `;
- return {prepare:(sql:string)=>({bind:(...args:unknown[])=>({
-  first:async()=>JSON.parse(execFileSync("python3",["-c",code,path,sql,JSON.stringify(args)],{encoding:"utf8"})).row,
-  run:async()=>({meta:{changes:JSON.parse(execFileSync("python3",["-c",code,path,sql,JSON.stringify(args)],{encoding:"utf8"})).changes}}),
- })})} as unknown as D1Database;
+ const execute=(items:unknown[])=>JSON.parse(execFileSync("python3",["-c",code,path,JSON.stringify(items)],{encoding:"utf8"}));
+ return {prepare:(sql:string)=>({bind:(...args:unknown[])=>({sql,args,
+  first:async()=>execute([{sql,args}])[0].results[0]||null,
+  run:async()=>execute([{sql,args}])[0],
+ })}),batch:async(statements:unknown[])=>execute(statements)} as unknown as D1Database;
 }
 describe("одноразовое намерение привязки watch",()=>{
  it("связывает исходную сессию и подтверждённый личный чат только один раз",async()=>{
@@ -38,6 +46,7 @@ describe("одноразовое намерение привязки watch",()=>
   expect(await inspectWatchLink(db,intent.startParameter,456,456,now)).toBeNull();
   expect(await confirmWatchLink(db,intent.startParameter,"owner-2",claim!.code,now)).toBeNull();
   expect(await confirmWatchLink(db,intent.startParameter,"owner-1",claim!.code,now)).toEqual({telegramUserId:123,author:"author",stableAuthorId:"stable-1"});
+  expect(await db.prepare("SELECT telegram_user_id FROM commerce_watch_links WHERE owner_id=?").bind("owner-1").first()).toEqual({telegram_user_id:123});
   expect(await confirmWatchLink(db,intent.startParameter,"owner-1",claim!.code,now)).toBeNull();
   const saved=await db.prepare("SELECT token_hash,code_hash FROM commerce_watch_link_intents LIMIT ?").bind(1).first<{token_hash:string;code_hash:string}>();
   expect(saved?.token_hash).toMatch(/^[0-9a-f]{64}$/);expect(saved?.code_hash).toMatch(/^[0-9a-f]{64}$/);
@@ -52,6 +61,14 @@ describe("одноразовое намерение привязки watch",()=>
   const wrong=claim!.code==="000000"?"000001":"000000";
   for(let i=0;i<5;i++)expect(await confirmWatchLink(db,intent.startParameter,"owner",wrong,now)).toBeNull();
   expect(await confirmWatchLink(db,intent.startParameter,"owner",claim!.code,now)).toBeNull();
+ });
+ it("не перепривязывает существующий Telegram к другой сессии",async()=>{
+  const db=fixture(),now=3_000_000;
+  const a=await createWatchLink(db,"owner-1","author",null,now),b=await createWatchLink(db,"owner-2","author",null,now);
+  const ca=await claimWatchLink(db,a.startParameter,123,123,now),cb=await claimWatchLink(db,b.startParameter,123,123,now);
+  expect(await confirmWatchLink(db,a.startParameter,"owner-1",ca!.code,now)).not.toBeNull();
+  expect(await confirmWatchLink(db,b.startParameter,"owner-2",cb!.code,now)).toBeNull();
+  expect(await db.prepare("SELECT telegram_user_id FROM commerce_watch_links WHERE owner_id=?").bind("owner-2").first()).toBeNull();
  });
  it("отвергает недопустимого автора и неверный формат ссылки",async()=>{
   const db=fixture();await expect(createWatchLink(db,"owner","../other",null,1)).rejects.toThrow();

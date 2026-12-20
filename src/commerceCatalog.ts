@@ -24,6 +24,7 @@ export const COMMERCE_POLICY = Object.freeze({
   linkingLifetimeSeconds: 600,
   activationDeadlineSeconds: DAY,
   snapshotRetentionSeconds: DAY,
+  sessionLifetimeSeconds: 365*DAY,
 });
 export const COMMERCE_CATALOG: Readonly<Record<CommerceProduct, Readonly<CommerceTerms>>> = Object.freeze({
   history: Object.freeze({product:"history",amountMinor:2900,currency:"RUB",durationSeconds:DAY,maxPosts:100,authorBound:true,exportCount:0,watchSlots:0,commentsUnlimited:false,autoRenew:false}),
