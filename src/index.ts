@@ -1402,7 +1402,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           access: isAuthAdmin ? "admin" : isPremium ? "premium" : "public",
           language: request.headers.get("accept-language") || "" });
         const flights = postCode && env.COMMENTS_SINGLEFLIGHT === "1" ? commentsFlightsFor(env) : null;
-        if (flights?.has(flightKey)) markJoined(request, env.EXPERIMENT_REQUEST_METRICS === "1");
+        const joinedFlight = !!flights?.has(flightKey);
+        if (joinedFlight) markJoined(request, env.EXPERIMENT_REQUEST_METRICS === "1");
         const fetched = postCode
           ? flights ? await flights.run(flightKey, loadByCode) : await loadByCode()
           : await fetchComments(env, username, postIndex, 30);
@@ -1419,11 +1420,13 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
             ? `Собрано ${fetched.data?.length || 0} из ~${realExpected} по счётчику. ${fetched.error || ""}`.trim()
             : (fetched.status === "ok" ? "" : (fetched.error || ""));
         const dump = (fetched as { dump?: CommentsDump }).dump;
-        if ((emptyButExpected || partial) && dump) ctx.waitUntil(sendCommentsDump(env, dump).catch(() => {}));
-        if (!isAuthAdmin) {
+        // Один сбор — одна запись scrape/диагностика, даже если его ожидали несколько клиентов.
+        // Запросы и их задержки по-прежнему учитываются отдельно в experiment_request_v1.
+        if (!joinedFlight && (emptyButExpected || partial) && dump) ctx.waitUntil(sendCommentsDump(env, dump).catch(() => {}));
+        if (!joinedFlight && !isAuthAdmin) {
           ctx.waitUntil(trackScrape(env, "comments", trackStatus, fetched.data?.length || 0, Date.now() - reqStart, cmtTarget, trackError).catch(() => {}));
         }
-        if (emptyButExpected) {
+        if (!joinedFlight && emptyButExpected) {
           ctx.waitUntil(logSystem(env, "warn", "scraper", `Комментарии ${cmtTarget}: счётчик показывает ответы, а собрано 0 (аккаунт ${fetched.account || "?"})`).catch(() => {}));
         }
         if (cacheV2) {

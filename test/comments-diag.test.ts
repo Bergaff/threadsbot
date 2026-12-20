@@ -142,7 +142,7 @@ describe("/api/comments", () => {
   });
 
   it("с флагом объединяет 10 одновременных запросов к коду поста, но не повтор после завершения", async () => {
-    const { env } = makeEnv(); env.COMMENTS_SINGLEFLIGHT = "1";
+    const { env, events } = makeEnv(); env.COMMENTS_SINGLEFLIGHT = "1";
     let finish!: (value: any) => void;
     threadsMock.fetchCommentsByCode.mockImplementationOnce(() => new Promise(r => { finish = r; }));
     const req = () => new Request("https://threadsviewer.online/api/comments/zuck/3?code=DAbc_12-xY&r=2");
@@ -153,6 +153,8 @@ describe("/api/comments", () => {
     finish({status:"ok", data:[{author:"a",text:"hello"}]});
     const responses = await Promise.all(calls);
     expect(responses.map(r => r.status)).toEqual(Array(10).fill(200));
+    await new Promise(r=>setTimeout(r,0));
+    expect(events.filter(e=>e.type==="scrape")).toHaveLength(1);
     threadsMock.fetchCommentsByCode.mockResolvedValueOnce({status:"ok",data:[]});
     await worker.fetch(req(), env, ctx);
     expect(threadsMock.fetchCommentsByCode).toHaveBeenCalledTimes(2);
