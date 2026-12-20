@@ -72,6 +72,15 @@ describe("pr105: профиль сначала без браузера", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("анонимная диагностика HTTP-first различает мало постов и успешный обход браузера", async () => {
+    const seen:any[]=[];
+    vi.stubGlobal("fetch",vi.fn(async()=>new Response(profileHtml("zuck",9),{status:200})));
+    await fetchProfileWithPosts(env(),"zuck",20,{webFirstScreen:true,onHttpFirst:x=>seen.push(x)});
+    expect(seen[0]).toMatchObject({reason:"few_posts",count:9});
+    await fetchProfileWithPosts(env({WEB_HTTP_FIRST_MIN_POSTS:"5"}),"zuck",20,{webFirstScreen:true,onHttpFirst:x=>seen.push(x)});
+    expect(seen[1]).toMatchObject({reason:"success",count:9});
+  });
+
   it("постов мало - идём обычным путём (через аккаунты)", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(profileHtml("zuck", 4), { status: 200 })));
     const r = await fetchProfileWithPosts(env(), "zuck", 20);

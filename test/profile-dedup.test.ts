@@ -19,7 +19,7 @@ const ctx: any = { waitUntil: (p: Promise<unknown>) => { p?.catch?.(() => {}); }
  * Мок D1 с честным upsert блокировки (как в SQLite: обновление только если старая блокировка протухла)
  * и кешем, который «другой сервер» заполняет через cacheAfterPolls опросов.
  */
-function makeEnv(opts: { lockHeldBy?: number; cacheAfterPolls?: number; cacheValue?: any; dropLockAfterPolls?: number } = {}) {
+function makeEnv(opts: { lockHeldBy?: number; cacheAfterPolls?: number; cacheValue?: any; dropLockAfterPolls?: number; cacheAt?: string } = {}) {
   const state = new Map<string, string>();
   if (opts.lockHeldBy) state.set("scrape:zuck|scrape_lock", String(opts.lockHeldBy));
   let cachePolls = 0;
@@ -51,7 +51,7 @@ function makeEnv(opts: { lockHeldBy?: number; cacheAfterPolls?: number; cacheVal
           }
           if (/FROM cache/i.test(sql)) {
             cachePolls++;
-            if (opts.cacheAfterPolls && cachePolls > opts.cacheAfterPolls) return { data: JSON.stringify(opts.cacheValue), cached_at: new Date().toISOString() };
+            if (opts.cacheAfterPolls && cachePolls > opts.cacheAfterPolls) return { data: JSON.stringify(opts.cacheValue), cached_at: opts.cacheAt || new Date().toISOString() };
             return null;
           }
           if (/FROM threads_accounts/.test(sql) && /SUM\(enabled/.test(sql)) return { total: 3, enabled: 3, alive: 3 };
@@ -81,6 +81,25 @@ describe("межсерверная защита от двойной загруз
     expect(await db.tryLock("scrape:x", "scrape_lock", 90_000)).toBe(true);
     expect(await db.tryLock("scrape:x", "scrape_lock", 90_000)).toBe(false);
     expect(await db.tryLock("scrape:x", "scrape_lock", -1)).toBe(true);
+  });
+
+  it("90 минут только для сайта: не продлевает Edge и не меняет TTL бота", async () => {
+    const cacheAt = new Date(Date.now() - 45 * 60_000).toISOString();
+    const {env} = makeEnv({cacheAfterPolls: -1, cacheValue: profileData, cacheAt});
+    env.WEB_PROFILE_CACHE_MINUTES = "90";
+    const db = new Database(env);
+    expect(await db.cache("zuck", "web_profile")).toBeNull();
+    expect(await db.cache("zuck", "web_profile", 0, 90)).toMatchObject(profileData);
+    const res = await worker.fetch(req(), env, ctx);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect((await res.json() as any).cached).toBe(true);
+    expect(threadsMock.fetchProfileWithPosts).not.toHaveBeenCalled();
+  });
+
+  it("90 минут не продлевают отрицательный кеш", async () => {
+    const {env} = makeEnv({cacheAfterPolls:-1, cacheAt:new Date(Date.now()-3*60_000).toISOString(), cacheValue:{notFound:true}});
+    expect(await new Database(env).cache("zuck","web_profile",0,90)).toBeNull();
   });
 
   it("свободно: качаем сами и снимаем блокировку", async () => {

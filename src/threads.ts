@@ -1,3 +1,4 @@
+import { waitForCommentTarget } from "./commentWait";
 import { postCodeFromUrl } from "./postCode";
 import type { BrowserContext, Page } from "@cloudflare/playwright";
 import { LIMITS, type Env } from "./config";
@@ -57,10 +58,11 @@ export interface ProfileData {
 }
 
 export interface Comment { author: string; text: string; avatar?: string; top?: number }
-export type ThreadsStatus = "ok" | "user_not_found" | "session_expired" | "no_posts" | "post_not_found" | "all_dead" | "browser_busy" | "service_error";
+export type ThreadsStatus = "ok" | "user_not_found" | "session_expired" | "no_posts" | "post_not_found" | "access_restricted" | "all_dead" | "browser_busy" | "service_error";
 type Account = { name: string; cookies: string; hourly_requests: number; hourly_reset: string };
 export type BrowserPurpose = "profile" | "more" | "bot_posts" | "comments" | "bot_comments" | "diagnostics" | "account_check" | "keepalive" | "tracking";
-type Opened = { browser: any; context: BrowserContext; page: Page; startedAt: number; purpose: BrowserPurpose; launchAttempt: number };
+type CommentPhase = {accountAttempt:number; gotoMs?:number; selectorMs?:number; initialWaitMs?:number; collectMs?:number; retryWaitMs?:number; recollectMs?:number; added?:number; accountAdded?:number; retryReason?:"logout"|"empty_page"|"incomplete"|"timeout"|"other"; willRetry?:boolean};
+type Opened = { browser: any; context: BrowserContext; page: Page; startedAt: number; purpose: BrowserPurpose; launchAttempt: number; commentPhase?:CommentPhase };
 
 const FREE_BROWSER_INTERVAL_MS = 3_000;
 /** Эталонный публичный профиль для проверки живости сессии аккаунта-скрапера. */
@@ -171,11 +173,11 @@ async function logBrowser(env: Env, type: string, data = "") {
 }
 
 /** Одна агрегированная запись на завершённую попытку, без идентификаторов и содержимого. */
-async function logBrowserLifecycle(env: Env, details: { purpose: BrowserPurpose; outcome: string; launchAttempt: number; seconds: number; reason?: string; close?: string }) {
+async function logBrowserLifecycle(env: Env, details: { purpose: BrowserPurpose; outcome: string; launchAttempt: number; seconds: number; reason?: string; close?: string; phase?: CommentPhase }) {
   if (env.BROWSER_LIFECYCLE_METRICS !== "1") return;
   const version = String(env.VERSION || "unknown").slice(0, 80);
   await logBrowser(env, "browser_lifecycle_v1", JSON.stringify({ v: version, p: details.purpose || "unlabelled", o: details.outcome,
-    a: details.launchAttempt, s: Math.max(0, Math.round(details.seconds * 1000) / 1000), r: details.reason || "", c: details.close || "" })).catch(() => {});
+    a: details.launchAttempt, s: Math.max(0, Math.round(details.seconds * 1000) / 1000), r: details.reason || "", c: details.close || "", ...(details.phase ? {t:details.phase} : {}) })).catch(() => {});
 }
 
 async function waitForBrowserSlot(env: Env) {
@@ -239,7 +241,7 @@ async function closeBrowser(env: Env, opened?: Opened) {
   await env.DB.prepare("INSERT INTO user_events(user_id,event_type,event_data,timestamp) VALUES(0,'browser_seconds',?,?),(0,'browser_purpose',?,?)")
     .bind(seconds, ts, `${opened.purpose}|${seconds}`, ts).run().catch(() => {});
   await logBrowserLifecycle(env, { purpose: opened.purpose, outcome: "opened", launchAttempt: opened.launchAttempt,
-    seconds: Number(seconds), close: closeResult });
+    seconds: Number(seconds), close: closeResult, phase: opened.commentPhase });
 }
 
 // Доступ к жизненному циклу только для изолированных тестов с mock Playwright.
@@ -1702,17 +1704,22 @@ export function httpFirstEnabled(env: Pick<Env, "HTTP_FIRST">): boolean {
 const httpFirstHealth = { fails: 0, pausedUntil: 0 };
 export function _resetHttpFirstHealth(): void { httpFirstHealth.fails = 0; httpFirstHealth.pausedUntil = 0; }
 
-async function tryHttpFirst(env: Env, username: string, amount: number, minPosts = HTTP_FIRST_MIN_POSTS): Promise<{ data: ProfileData | null; pub?: PublicProfileResult }> {
-  if (!httpFirstEnabled(env) || amount > 20 || Date.now() < httpFirstHealth.pausedUntil) return { data: null };
+export type HttpFirstObservation = {reason:"success"|"disabled"|"pagination"|"paused"|"exception"|"few_posts"|"unavailable"; count:number; pausedAfter?:boolean};
+async function tryHttpFirst(env: Env, username: string, amount: number, minPosts = HTTP_FIRST_MIN_POSTS, observe?: (o:HttpFirstObservation)=>void): Promise<{ data: ProfileData | null; pub?: PublicProfileResult }> {
+  if (!httpFirstEnabled(env)) { observe?.({reason:"disabled",count:0}); return {data:null}; }
+  if (amount > 20) { observe?.({reason:"pagination",count:0}); return {data:null}; }
+  if (Date.now() < httpFirstHealth.pausedUntil) { observe?.({reason:"paused",count:0}); return {data:null}; }
   const t0 = Date.now();
   let pub: PublicProfileResult;
   try {
     pub = await fetchPublicProfile(username, { fast: true });
   } catch {
+    observe?.({reason:"exception",count:0});
     return { data: null };
   }
   const feed = pub.feedPosts || [];
   if (pub.exists === true && pub.profile && httpFirstEnough(feed.length, amount, minPosts)) {
+    observe?.({reason:"success",count:feed.length});
     httpFirstHealth.fails = 0;
     await logSystem(env, "info", "scraper", `Успешно загружен профиль @${username}: ${Math.min(feed.length, amount)} постов без браузера (публичная страница, ${Date.now() - t0} мс)`);
     return { data: { profile: pub.profile, posts: feed.slice(0, Math.max(amount, 20)), source: "http" }, pub };
@@ -1720,9 +1727,11 @@ async function tryHttpFirst(env: Env, username: string, amount: number, minPosts
     // has_next_page=false даже у авторов с сотнями постов. Из-за этого пропадала «Загрузить ещё».
   }
   // Профиль существует, но постов мало (новый/пустой автор) - это не поломка, счётчик не трогаем
+  let pausedAfter = false;
   if (pub.exists !== true || !pub.profile) {
-    if (++httpFirstHealth.fails >= 3) { httpFirstHealth.pausedUntil = Date.now() + 30 * 60_000; httpFirstHealth.fails = 0; }
+    if (++httpFirstHealth.fails >= 3) { httpFirstHealth.pausedUntil = Date.now() + 30 * 60_000; httpFirstHealth.fails = 0; pausedAfter = true; }
   }
+  observe?.({reason:pub.exists === true && pub.profile ? "few_posts" : "unavailable",count:feed.length,pausedAfter});
   await logSystem(env, "info", "scraper", `@${username}: без браузера не хватило данных (${pub.detail || "нет ответа"}), запускаем браузер`);
   // 404 не кешируем как httpCheck: окончательный вердикт «не найден» по-прежнему выносят аккаунты + полная проверка
   return { data: null, pub: pub.exists === true ? pub : undefined };
@@ -1732,7 +1741,7 @@ export async function fetchProfileWithPosts(
   env: Env,
   username: string,
   amount = 20,
-  opts: { browserOnly?: boolean; browserPurpose?: BrowserPurpose; webFirstScreen?: boolean } = {}
+  opts: { browserOnly?: boolean; browserPurpose?: BrowserPurpose; webFirstScreen?: boolean; onHttpFirst?: (observation:HttpFirstObservation)=>void } = {}
 ): Promise<{ data: ProfileData | null; status: ThreadsStatus; account?: string; error?: string }> {
   const tried: string[] = [];
   const state = await newVerdictState(env);
@@ -1740,7 +1749,7 @@ export async function fetchProfileWithPosts(
   // СНАЧАЛА БЕЗ БРАУЗЕРА (pr105). Публичная страница профиля отдаёт ленту автора готовым JSON
   // примерно за секунду. Если постов достаточно - браузер (платные часы Browser Run) не запускаем,
   // а посетитель получает ответ быстрее. Иначе - обычный путь через аккаунты, как раньше.
-  const httpFirst = opts.browserOnly ? { data: null } as { data: null; pub?: PublicProfileResult } : await tryHttpFirst(env, username, amount, opts.webFirstScreen && amount === 20 ? webHttpFirstMinimum(env.WEB_HTTP_FIRST_MIN_POSTS) : HTTP_FIRST_MIN_POSTS);
+  const httpFirst = opts.browserOnly ? { data: null } as { data: null; pub?: PublicProfileResult } : await tryHttpFirst(env, username, amount, opts.webFirstScreen && amount === 20 ? webHttpFirstMinimum(env.WEB_HTTP_FIRST_MIN_POSTS) : HTTP_FIRST_MIN_POSTS, opts.onHttpFirst);
   if (httpFirst.data) return { data: httpFirst.data, status: "ok", account: "public-http" };
   if (httpFirst.pub) state.httpCheck = httpFirst.pub;
 
@@ -2068,6 +2077,10 @@ export type CommentsResult = {
   account?: string;
   /** Счётчик ответов самого поста со страницы поста (pr101), если удалось прочитать */
   expected?: number;
+  /** Счётчик прочитан на странице самого поста, а не взят из параметра запроса. */
+  expectedConfirmed?: boolean;
+  /** Ноль подтверждён счётчиком страницы и отсутствием маркеров ограниченного доступа. */
+  confirmedZero?: boolean;
   error?: string;
   /** Собрано заметно меньше, чем показывает счётчик (pr86) */
   partial?: boolean;
@@ -2079,7 +2092,7 @@ export type CommentsResult = {
  * expected - число ответов по счётчику поста (true = «есть, число неизвестно»).
  * Если собрано пусто или заметно меньше счётчика, пробуем второй аккаунт и отдаём лучший результат.
  */
-export async function fetchCommentsByCode(env: Env, username: string, code: string, amount = 30, expected: number | boolean = 0, purpose: "comments" | "bot_comments" | "diagnostics" = "comments"): Promise<CommentsResult> {
+export async function fetchCommentsByCode(env: Env, username: string, code: string, amount = 30, expected: number | boolean = 0, purpose: "comments" | "bot_comments" | "diagnostics" = "comments", strictAccess = false): Promise<CommentsResult> {
   const cleanUser = username.toLowerCase().replace(/^@/, "");
   const expectedList = typeof expected === "number" ? Math.max(0, Math.floor(expected) || 0) : expected ? 1 : 0;
   /** Уточняется по странице поста (pr101): счётчик самого поста, а не число из ленты */
@@ -2114,12 +2127,17 @@ export async function fetchCommentsByCode(env: Env, username: string, code: stri
     let opened: Opened | undefined;
     try {
       opened = await openBrowser(env, account, purpose);
+      const phase: CommentPhase | undefined = env.BROWSER_LIFECYCLE_METRICS === "1" ? (opened.commentPhase = {accountAttempt: tried.length}) : undefined;
+      let phaseStart = Date.now();
       const rc = attachReplyCollector(opened.page, code, cleanUser);
       const url = `${BASE(env)}/@${cleanUser}/post/${code}`;
       const resp = await opened.page.goto(url, { waitUntil: "domcontentloaded", timeout: 30_000 });
+      if (phase) phase.gotoMs = Date.now() - phaseStart;
       const http = resp?.status?.() || 0;
       if (http === 404) return { data: null, status: "post_not_found", account: account.name, error: "Threads ответил 404 на страницу поста" };
+      phaseStart = Date.now();
       await opened.page.waitForSelector('div[data-pressable-container="true"]', { timeout: 15_000 }).catch(() => {});
+      if (phase) phase.selectorMs = Date.now() - phaseStart;
       const snap = await opened.page.evaluate(() => ({
         body: document.body ? document.body.innerText : "",
         title: document.title || "",
@@ -2130,6 +2148,12 @@ export async function fetchCommentsByCode(env: Env, username: string, code: stri
           '[aria-label="Create post"],[aria-label="Новый пост"],[aria-label="Search"],[aria-label="Поиск"],a[href="/settings"]'
         )),
       })) as { body: string; title: string; n: number; loginLink: boolean; authed: boolean };
+      if (strictAccess && /post not available|post unavailable|пост недоступен|публикация недоступна/i.test(snap.body)) {
+        return { data:null, status:"post_not_found", account:account.name, error:"Страница поста недоступна" };
+      }
+      if (strictAccess && /replies (are )?(turned off|limited|disabled)|can'?t reply|only (people|profiles) .{0,40} can reply|some replies (are )?hidden|ответы (отключены|ограничены|скрыты)|отвечать могут только/i.test(snap.body)) {
+        return { data:null, status:"access_restricted", account:account.name, error:"Ответы ограничены автором" };
+      }
       if (!snap.n) {
         if (isUserNotFoundPage(snap.title) || isUserNotFoundPage(snap.body)) {
           return { data: null, status: "post_not_found", account: account.name, error: "Страница поста недоступна (удалён или скрыт)" };
@@ -2137,6 +2161,7 @@ export async function fetchCommentsByCode(env: Env, username: string, code: stri
         if (!snap.authed && (snap.loginLink || hasLoggedOutMarkers(snap.body))) {
           await markSessionExpired(env, account.name);
           lastError = `[${account.name}] сессия истекла`;
+          if (phase) { phase.retryReason = "logout"; phase.willRetry = true; }
           await logSystem(env, "warn", "scraper", `Комментарии @${cleanUser}/${code}: ${lastError}, пробуем следующий аккаунт`);
           continue;
         }
@@ -2144,27 +2169,42 @@ export async function fetchCommentsByCode(env: Env, username: string, code: stri
         lastError = `[${account.name}] страница поста пустая (title="${snap.title.slice(0, 60)}", body=${snap.body.length} симв.: "${snippet}")`;
         await markTransientError(env, account.name, new Error(lastError));
         await logSystem(env, "warn", "scraper", `Комментарии @${cleanUser}/${code}: ${lastError}`);
+        if (phase) { phase.retryReason = "empty_page"; phase.willRetry = tried.length < 2; }
         if (tried.length >= 2) return emptyDiags.length ? finishBest(` || ${lastError}`) : { data: null, status: "service_error", account: account.name, error: lastError };
         continue;
       }
-      await sleep(2500);
+      const waitReplies = (delay: number) => env.COMMENTS_WAIT_READY === "1"
+        ? waitForCommentTarget(delay, () => ({count: rc.bestReplies.length, expected: rc.mainReplyCount}), amount, sleep)
+        : sleep(delay);
+      phaseStart = Date.now();
+      await waitReplies(2500);
       await opened.page.evaluate(() => window.scrollBy(0, 800)).catch(() => {});
+      if (phase) phase.initialWaitMs = Date.now() - phaseStart;
       expectedN = expectedList;
+      phaseStart = Date.now();
       let { data, diag, pageText, expected: realExpected } = await collectCommentsFull(opened.page, rc, amount, code, expectedList);
+      if (phase) phase.collectMs = Date.now() - phaseStart;
       expectedN = realExpected;
       const short = () => (!data.length && expectedN > 0) || isFewComments(data.length, expectedN, amount);
       if (short()) {
         // Ответы иногда догружаются позже самого поста или по мере прокрутки: ещё прокручиваем и ждём
+        phaseStart = Date.now();
         for (let i = 0; i < (data.length ? 3 : 1); i++) {
           await opened.page.evaluate(() => window.scrollTo(0, document.body.scrollHeight)).catch(() => {});
-          await sleep(i ? 2000 : 3000);
+          await waitReplies(i ? 2000 : 3000);
           await opened.page.evaluate(() => window.scrollBy(0, -300)).catch(() => {});
-          await sleep(1200);
+          await waitReplies(1200);
+          if (env.COMMENTS_WAIT_READY === "1" && rc.mainReplyCount !== null && rc.mainReplyCount > 0 && rc.bestReplies.length >= Math.min(rc.mainReplyCount, amount)) break;
         }
+        if (phase) phase.retryWaitMs = Date.now() - phaseStart;
+        phaseStart = Date.now();
+        const beforeCount = data.length;
         const again = await collectCommentsFull(opened.page, rc, amount, code, expectedList);
+        if (phase) phase.recollectMs = Date.now() - phaseStart;
         expectedN = again.expected;
         // DOM виртуализирован: снимки могут содержать разные ответы, даже если их размеры одинаковы.
         data = mergeCommentSnapshots(data, again.data, amount);
+        if (phase) phase.added = Math.max(0, data.length - beforeCount);
         diag = (again.diag || diag) + `; после объединения двух снимков ${data.length}`;
         pageText = again.pageText || pageText;
       }
@@ -2175,8 +2215,10 @@ export async function fetchCommentsByCode(env: Env, username: string, code: stri
       await markSuccess(env, account.name, data.length, updated || undefined);
       await logSystem(env, data.length ? "info" : "warn", "scraper", `Комментарии @${cleanUser}/${code}: ${data.length} шт. через [${account.name}]${diag ? `. Диагностика: ${diag}` : ""}`);
       if (short()) {
+        if (phase) { phase.retryReason = "incomplete"; phase.willRetry = tried.length < 2; }
         if (diag) emptyDiags.push(`[${account.name}] ${diag}`);
         if (!best || data.length > best.data.length || (!best.dump && data.length === best.data.length)) {
+          if (phase && best) phase.accountAdded = Math.max(0, mergeCommentSnapshots(best.data, data, amount).length - best.data.length);
           best = {
             data,
             account: account.name,
@@ -2187,7 +2229,12 @@ export async function fetchCommentsByCode(env: Env, username: string, code: stri
         if (tried.length < 2) continue;
         return finishBest();
       }
-      return { data, status: "ok", account: account.name, expected: expectedN, error: emptyDiags.length ? emptyDiags.join(" || ") : diag ? `[${account.name}] ${diag}` : undefined };
+      if (phase && best) phase.accountAdded = Math.max(0, mergeCommentSnapshots(best.data, data, amount).length - best.data.length);
+      const expectedConfirmed = rc.mainReplyCount !== null;
+      const confirmedZero = expectedConfirmed && rc.mainReplyCount === 0 && data.length === 0 &&
+        diag.includes("пост в DOM да") && !diag.includes("Post not available") && !diag.includes("ответы ограничены автором");
+      return { data, status: "ok", account: account.name, expected: expectedN, expectedConfirmed, confirmedZero,
+        error: emptyDiags.length ? emptyDiags.join(" || ") : diag ? `[${account.name}] ${diag}` : undefined };
     } catch (error) {
       const errMsg = (error instanceof Error ? error.message : String(error)).slice(0, 300);
       await markTransientError(env, account.name, error);
@@ -2195,7 +2242,10 @@ export async function fetchCommentsByCode(env: Env, username: string, code: stri
       if (emptyDiags.length) return finishBest(` || [${account.name}] повтор не удался: ${errMsg.slice(0, 120)}`);
       if (error instanceof BrowserBusyError || isBrowserRateLimit(error)) return { data: null, status: "browser_busy", account: account.name, error: errMsg };
       lastError = `[${account.name}] ${errMsg}`;
-      if (/target page|context or browser has been closed|browser has been closed|session closed|ws connection closed|timeout/i.test(errMsg) && tried.length < 2) continue;
+      if (/target page|context or browser has been closed|browser has been closed|session closed|ws connection closed|timeout/i.test(errMsg) && tried.length < 2) {
+        if (opened?.commentPhase) { opened.commentPhase.retryReason = /timeout/i.test(errMsg) ? "timeout" : "other"; opened.commentPhase.willRetry = true; }
+        continue;
+      }
       return { data: null, status: "service_error", account: account.name, error: errMsg };
     } finally {
       await closeBrowser(env, opened);

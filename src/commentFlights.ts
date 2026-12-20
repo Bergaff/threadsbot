@@ -2,6 +2,8 @@
 export class CommentFlights<T> {
   private flights = new Map<string, Promise<T>>();
 
+  has(key: string): boolean { return this.flights.has(key); }
+
   run(key: string, load: () => Promise<T>): Promise<T> {
     const existing = this.flights.get(key);
     if (existing) return existing;

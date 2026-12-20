@@ -59,10 +59,24 @@ export interface Env {
   HTTP_FIRST?: string;
   /** Эксперимент устранения одновременных запросов комментариев: только "1" включает. */
   COMMENTS_SINGLEFLIGHT?: string;
+  /** Эксперимент D1-кеша комментариев; TTL в секундах, 0 выключает отдельный тип. */
+  COMMENTS_CACHE_V2?: string;
+  /** Интервал принудительного обновления: 0 (по умолчанию) либо 120 секунд. */
+  COMMENTS_REFRESH_COOLDOWN_SECONDS?: string;
+  /** Раннее окончание ожидания только после достижения числа ожидаемых ответов. */
+  COMMENTS_WAIT_READY?: string;
+  COMMENTS_TTL_COMPLETE_SECONDS?: string;
+  COMMENTS_TTL_PARTIAL_SECONDS?: string;
+  COMMENTS_TTL_EXPECTED_EMPTY_SECONDS?: string;
+  COMMENTS_TTL_CONFIRMED_EMPTY_SECONDS?: string;
   /** Порог HTTP только для первого экрана сайта: 5 или 10, по умолчанию 10. */
   WEB_HTTP_FIRST_MIN_POSTS?: string;
+  /** TTL свежей копии профиля только сайта, допустимы 30 (по умолчанию) и 90 минут. */
+  WEB_PROFILE_CACHE_MINUTES?: string;
   /** Временная диагностика жизненного цикла браузера: только "1" включает. */
   BROWSER_LIFECYCLE_METRICS?: string;
+  /** Дополнительный обезличенный итог каждого запроса web API (1 = включено). */
+  EXPERIMENT_REQUEST_METRICS?: string;
 }
 
 export const LIMITS = {

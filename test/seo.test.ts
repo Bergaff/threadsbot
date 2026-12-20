@@ -107,7 +107,7 @@ describe("profile page for search engines", () => {
   it("cleanup keeps profile copies for 7 days, other cache for 15 minutes", async () => {
     const { env, sqls } = makeEnv();
     await new Database(env).cleanup();
-    expect(sqls).toContain("DELETE FROM cache WHERE cached_at<? AND mode<>'web_profile'");
+    expect(sqls).toContain("DELETE FROM cache WHERE cached_at<? AND mode NOT IN ('web_profile','comments_v2')");
     expect(sqls).toContain("DELETE FROM cache WHERE mode='web_profile' AND cached_at<?");
   });
 });

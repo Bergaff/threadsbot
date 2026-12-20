@@ -1972,7 +1972,7 @@ export function renderHomePage(
   const t = I18N[lang];
   const tgUser = getBotUsername(env);
   const homeCanonical = `${origin}/${lang === 'en' ? 'en/' : ''}`;
-  const ver = env.VERSION || "pr123-2026-10-02-browser-measure";
+  const ver = env.VERSION || "pr124-2026-10-02-browser-experiment";
 
   const html = `<!DOCTYPE html>
 <html lang="${lang}">
@@ -2591,9 +2591,9 @@ export function renderProfilePage(
   <link rel="alternate" hreflang="ru" href="${origin}/@${esc(cleanUser)}">
   <link rel="alternate" hreflang="en" href="${origin}/@${esc(cleanUser)}?lang=en">
   <link rel="alternate" hreflang="x-default" href="${origin}/@${esc(cleanUser)}">
-  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=${esc(env.VERSION || 'pr123-2026-10-02-browser-measure')}">
-  <link rel="alternate icon" href="/favicon.ico?v=${esc(env.VERSION || 'pr123-2026-10-02-browser-measure')}">
-  <link rel="apple-touch-icon" href="/favicon.svg?v=${esc(env.VERSION || 'pr123-2026-10-02-browser-measure')}">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=${esc(env.VERSION || 'pr124-2026-10-02-browser-experiment')}">
+  <link rel="alternate icon" href="/favicon.ico?v=${esc(env.VERSION || 'pr124-2026-10-02-browser-experiment')}">
+  <link rel="apple-touch-icon" href="/favicon.svg?v=${esc(env.VERSION || 'pr124-2026-10-02-browser-experiment')}">
   <meta property="og:site_name" content="Threads Viewer">
   <meta property="og:type" content="${targetPost ? 'article' : 'profile'}">
   <meta property="og:title" content="${esc(ogTitle)}">
@@ -2997,12 +2997,32 @@ export function renderProfilePage(
       loadCommentsForPost(username, idx, false);
     }
 
+    function showCommentCooldown(box, idx) {
+      var remaining = Math.max(0, Math.ceil(((box._refreshUntil || 0) - Date.now()) / 1000));
+      if (!remaining) return;
+      var oldNote = box.querySelector('.comments-cooldown');
+      if (oldNote) oldNote.remove();
+      var note = document.createElement('div');
+      note.className = 'comments-empty comments-cooldown';
+      note.style.cssText = 'font-size:0.8rem;margin-top:8px;';
+      box.appendChild(note);
+      function tick() {
+        if (note.parentNode !== box) return;
+        var left = Math.max(0, Math.ceil(((box._refreshUntil || 0) - Date.now()) / 1000));
+        note.textContent = left ? (currentLang === 'en' ? 'Next refresh in ' + left + ' s.' : 'Следующее обновление через ' + left + ' сек.') : '';
+        if (left) setTimeout(tick, 1000);
+      }
+      tick();
+    }
     function loadCommentsForPost(username, idx, refresh) {
       var box = document.getElementById('comments-' + idx);
       if (!box) return;
+      if (refresh && box._refreshUntil > Date.now()) { showCommentCooldown(box, idx); return; }
       if (${env.COMMENTS_SINGLEFLIGHT === "1" ? "true" : "false"} && box._commentsLoading) return;
       box._commentsLoading = true;
-      box.innerHTML = '<div class="comments-loading"><span class="loading-bar"></span> ${t.loading_comments}</div>';
+      if (!(refresh && box._allComments && box._allComments.length)) {
+        box.innerHTML = '<div class="comments-loading"><span class="loading-bar"></span> ${t.loading_comments}</div>';
+      }
 
       var code = box.getAttribute('data-code') || '';
       // data-replies - число ответов по счётчику (pr86), 0 - нет
@@ -3017,29 +3037,71 @@ export function renderProfilePage(
       fetch('/api/comments/' + encodeURIComponent(username) + '/' + idx + (q.length ? '?' + q.join('&') : ''))
         .then(function(res) { return res.json().catch(function() { return { ok: false }; }); })
         .then(function(data) {
+          if (data && Number(data.retryAfter) > 0) box._refreshUntil = Date.now() + Number(data.retryAfter) * 1000;
           if (data && data.ok && data.comments && data.comments.length) {
             box.dataset.loaded = 'true';
             box._allComments = data.comments;
             box._shownCount = 10;
             // Threads отдал заметно меньше, чем показывает счётчик: честно пишем об этом (pr86)
             box._partialOf = data.partial ? (Number(data.expected) || 0) : 0;
+            box._partialUnknown = Boolean(data.partial && !box._partialOf);
             renderCommentsList(box, idx, username);
+            showCommentCooldown(box, idx);
             return;
           }
           if (data && data.ok) {
-            // Threads честно вернул пустой список
+            // Неподтверждённая пустота не должна затирать уже прочитанные ответы.
+            if (refresh && !data.confirmedZero && (data.unknown || data.expected || expect) && box._allComments && box._allComments.length) {
+              renderCommentsList(box, idx, username);
+              var incompleteNote = document.createElement('div');
+              incompleteNote.className = 'comments-empty';
+              incompleteNote.textContent = currentLang === 'en' ? 'The refresh returned no confirmed result; showing the saved replies.' : 'Обновление не подтвердило результат; показаны сохранённые ответы.';
+              box.appendChild(incompleteNote);
+              showCommentCooldown(box, idx);
+              return;
+            }
+            delete box._allComments; box._partialOf = 0; box._partialUnknown = false;
+            // Подтверждённый ноль или старый формат ответа
             box.dataset.loaded = 'true';
-            box.innerHTML = expect
-              ? '<div class="comments-empty">${t.comments_hidden}' + retryBtn + '</div>'
-              : '<div class="comments-empty">${t.no_comments}</div>';
+            box.innerHTML = data.confirmedZero
+              ? '<div class="comments-empty">${t.no_comments}</div>'
+              : data.unknown
+              ? '<div class="comments-empty">' + (currentLang === 'en' ? 'Threads did not confirm whether there are replies.' : 'Threads не подтвердил, есть ли ответы.') + retryBtn + '</div>'
+              : (expect || data.expected
+                ? '<div class="comments-empty">${t.comments_hidden}' + retryBtn + '</div>'
+                : '<div class="comments-empty">${t.no_comments}</div>');
+            showCommentCooldown(box, idx);
+            return;
+          }
+          if (data && data.status === 'refresh_cooldown' && box._allComments && box._allComments.length) {
+            renderCommentsList(box, idx, username);
+            showCommentCooldown(box, idx);
             return;
           }
           // Ошибка загрузки - это НЕ «комментариев нет». Не помечаем как загруженное: повторное открытие попробует снова
           delete box.dataset.loaded;
-          var gone = data && (data.status === 'post_not_found' || data.status === 'user_not_found');
-          box.innerHTML = '<div class="comments-error">' + (gone ? '${t.comments_post_gone}' : '${t.comments_failed}' + retryBtn) + '</div>';
+          var gone = data && (data.status === 'post_not_found' || data.status === 'user_not_found' || data.status === 'access_restricted');
+          if (refresh && !gone && box._allComments && box._allComments.length) {
+            box.dataset.loaded = 'true';
+            renderCommentsList(box, idx, username);
+            var retryError = document.createElement('div');
+            retryError.className = 'comments-error'; retryError.textContent = '${t.comments_failed}'; box.appendChild(retryError);
+            showCommentCooldown(box, idx);
+            return;
+          }
+          if (gone) { delete box._allComments; box._partialOf = 0; box._partialUnknown = false; }
+          box.innerHTML = '<div class="comments-error">' + (gone ? (data.status === 'access_restricted' ? (currentLang === 'en' ? 'Replies are restricted by the author.' : 'Ответы ограничены автором.') : '${t.comments_post_gone}') : '${t.comments_failed}' + retryBtn) + '</div>';
+          showCommentCooldown(box, idx);
         })
         .catch(function() {
+          if (refresh && box._allComments && box._allComments.length) {
+            renderCommentsList(box, idx, username);
+            var errorNote = document.createElement('div');
+            errorNote.className = 'comments-error';
+            errorNote.textContent = '${t.comments_failed}';
+            box.appendChild(errorNote);
+            return;
+          }
           delete box.dataset.loaded;
           box.innerHTML = '<div class="comments-error">${t.comments_failed}' + retryBtn + '</div>';
         }).finally(function() { box._commentsLoading = false; });
@@ -3101,6 +3163,10 @@ export function renderProfilePage(
         html += '<div class="comments-empty" style="margin-top:8px;font-size:0.8rem;">' + (currentLang === 'en'
           ? 'Threads returned only ' + comments.length + ' of ~' + box._partialOf + ' replies. Try refreshing in a minute.'
           : 'Threads отдал только ' + comments.length + ' из ~' + box._partialOf + ' комментариев. Попробуйте обновить через минуту.') + '</div>';
+      } else if (box._partialUnknown) {
+        html += '<div class="comments-empty" style="margin-top:8px;font-size:0.8rem;">' + (currentLang === 'en'
+          ? 'The total number of replies is unknown; the list may be incomplete.'
+          : 'Общее число ответов неизвестно; список может быть неполным.') + '</div>';
       }
       html += moreBtns;
       box.innerHTML = html;
@@ -3741,9 +3807,9 @@ export function renderNotFoundPage(lang: Lang = "ru", origin = "https://threadsv
   <meta name="mitgo-verification" content="29cab922-c980-4a1e-befe-778cda341cad">
   <meta name="octoclick-verification" content="606e95d69781b66aad762b85526bb4eb">
   <meta name="octoclick-verification" content="d5d73c85da6094ca132849a4fc7b3a67">
-  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=pr123-2026-10-02-browser-measure">
-  <link rel="alternate icon" href="/favicon.ico?v=pr123-2026-10-02-browser-measure">
-  <link rel="apple-touch-icon" href="/favicon.svg?v=pr123-2026-10-02-browser-measure">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=pr124-2026-10-02-browser-experiment">
+  <link rel="alternate icon" href="/favicon.ico?v=pr124-2026-10-02-browser-experiment">
+  <link rel="apple-touch-icon" href="/favicon.svg?v=pr124-2026-10-02-browser-experiment">
   <script>
     (function(){
       var t = localStorage.getItem('threads_theme');
@@ -3990,7 +4056,7 @@ function renderShopShell(
   <meta property="og:title" content="${esc(opts.title)}">
   <meta property="og:description" content="${esc(opts.description)}">
   <meta property="og:type" content="website">
-  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=pr123-2026-10-02-browser-measure">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=pr124-2026-10-02-browser-experiment">
   <script>
     (function(){
       var t = localStorage.getItem("threads_theme");

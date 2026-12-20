@@ -14,6 +14,7 @@ import { hasReplies, isPostCode, postCodeFromUrl, postCodeOf } from "../src/post
 import { diagDue, formatDiagTelegram, lastCronAt, parseCount, pickPostForComments, runDiagnostics } from "../src/diagnostics";
 import { renderDiagSection, renderScrapeErrors } from "../src/admin";
 import { Database } from "../src/db";
+import { commentRefreshScope } from "../src/commentCache";
 
 const ctx: any = { waitUntil: (p: Promise<unknown>) => { p?.catch?.(() => {}); }, passThroughOnException() {} };
 
@@ -21,6 +22,7 @@ function makeEnv(scrapeRows: Array<{ k: string; ts: string }> = [], alive = 2) {
   const events: Array<{ type: string; data: string }> = [];
   const state = new Map<string, string>();
   const cacheSets: string[] = [];
+  const v2Cache = new Map<string, { data: string; cached_at: string }>();
   const DB: any = {
     prepare(sql: string) {
       let args: any[] = [];
@@ -28,12 +30,26 @@ function makeEnv(scrapeRows: Array<{ k: string; ts: string }> = [], alive = 2) {
         bind: (...a: any[]) => { args = a; return stmt; },
         run: async () => {
           if (/INSERT INTO user_events/.test(sql)) events.push({ type: String(args[args.length - 3] ?? args[1]), data: String(args[args.length - 2] ?? args[2]) });
+          if (/INSERT INTO bot_state/.test(sql) && /WHERE CAST\(bot_state.value AS INTEGER\) < \?/.test(sql)) {
+            const k=`${args[0]}|${args[1]}`, old=state.get(k);
+            if (old == null || Number(old) < Number(args[4])) {state.set(k,String(args[2]));return {meta:{changes:1}};}
+            return {meta:{changes:0}};
+          }
           if (/INSERT INTO bot_state/.test(sql)) state.set(`${args[0]}|${args[1]}`, String(args[2]));
-          if (/INTO cache/i.test(sql)) cacheSets.push(String(args[0]));
+          if (/INTO cache/i.test(sql)) {
+            cacheSets.push(String(args[0]));
+            if (sql.includes("'comments_v2'")) {
+              const prev=v2Cache.get(args[0]);
+              const [key,data,ts,kind,started,,cutoff]=args;
+              const prevKind=prev ? JSON.parse(prev.data).kind : "";
+              if (!prev || kind === "invalid" || (prev.cached_at < started && (kind === "complete" || prev.cached_at < cutoff || prevKind !== "complete"))) v2Cache.set(key,{data,cached_at:ts});
+            }
+          }
           return { meta: { changes: 0 } };
         },
         first: async () => {
           if (/SELECT 1 AS x/.test(sql)) return { x: 1 };
+          if (/FROM cache/i.test(sql) && args[1] === "comments_v2") return v2Cache.get(args[0]) || null;
           if (/FROM bot_state/.test(sql)) { const v = state.get(`${args[0]}|${args[1]}`); return v == null ? null : { value: v }; }
           if (/FROM threads_accounts/.test(sql) && /SUM\(enabled/.test(sql)) return { total: 3, enabled: 3, alive };
           return null;
@@ -148,10 +164,98 @@ describe("/api/comments", () => {
     await Promise.all([worker.fetch(req(),env,ctx), worker.fetch(req(),env,ctx)]);
     expect(threadsMock.fetchCommentsByCode).toHaveBeenCalledTimes(2);
   });
+  it("v2: результат кешируется по коду, а изменение индекса не меняет пост", async () => {
+    const {env}=makeEnv(); env.COMMENTS_CACHE_V2="1";
+    threadsMock.fetchCommentsByCode.mockResolvedValue({status:"ok",data:[{author:"a",text:"x"}],expected:1,expectedConfirmed:true});
+    const req=(index:number) => new Request(`https://threadsviewer.online/api/comments/zuck/${index}?code=DAbc_12-xY&r=1`);
+    const a=await worker.fetch(req(1),env,ctx); expect((await a.json() as any).cached).toBe(false);
+    const b=await worker.fetch(req(9),env,ctx); expect((await b.json() as any).cached).toBe(true);
+    expect(b.headers.get("cache-control")).toBe("no-store");
+    expect(threadsMock.fetchCommentsByCode).toHaveBeenCalledTimes(1);
+  });
+  it("v2: отсутствующий r не является нулём; устаревшие индексы не кешируются", async () => {
+    const {env}=makeEnv(); env.COMMENTS_CACHE_V2="1";
+    threadsMock.fetchCommentsByCode.mockResolvedValue({status:"ok",data:[],expected:0});
+    const req=()=>new Request("https://threadsviewer.online/api/comments/zuck/1?code=DAbc_12-xY");
+    expect(await (await worker.fetch(req(),env,ctx)).json()).toMatchObject({unknown:true,comments:[]});
+    await worker.fetch(req(),env,ctx); expect(threadsMock.fetchCommentsByCode).toHaveBeenCalledTimes(2);
+    threadsMock.fetchComments.mockResolvedValue({status:"ok",data:[{author:"a",text:"x"}]});
+    const index=()=>new Request("https://threadsviewer.online/api/comments/zuck/1");
+    await worker.fetch(index(),env,ctx); await worker.fetch(index(),env,ctx);
+    expect(threadsMock.fetchComments).toHaveBeenCalledTimes(2);
+  });
+  it("v2 refresh: общий таймер сохраняет ответ и позволяет обновить по истечении", async () => {
+    const {env,state}=makeEnv(); env.COMMENTS_CACHE_V2="1"; env.COMMENTS_REFRESH_COOLDOWN_SECONDS="120";
+    threadsMock.fetchCommentsByCode.mockResolvedValue({status:"ok",data:[{author:"a",text:"x"}],expected:1,expectedConfirmed:true});
+    const makeReq=()=>new Request("https://threadsviewer.online/api/comments/zuck/1?code=DAbc_12-xY&r=1&refresh=1", {headers:{"cf-connecting-ip":"203.0.113.7"}});
+    const first:any=await (await worker.fetch(makeReq(),env,ctx)).json();
+    expect(first).toMatchObject({ok:true,cached:false}); expect(first.retryAfter).toBeGreaterThan(0);
+    const second:any=await (await worker.fetch(makeReq(),env,ctx)).json();
+    expect(second).toMatchObject({ok:true,cached:true}); expect(second.retryAfter).toBeGreaterThan(0);
+    expect(threadsMock.fetchCommentsByCode).toHaveBeenCalledTimes(1);
+    const scope=await commentRefreshScope("zuck","DAbc_12-xY");
+    expect(scope).not.toContain("zuck"); expect(scope).not.toContain("DAbc_12-xY");
+    state.set(`${scope}|comment_refresh`,String(Date.now()-121_000));
+    await worker.fetch(makeReq(),env,ctx); expect(threadsMock.fetchCommentsByCode).toHaveBeenCalledTimes(2);
+  });
+  it("v2: неполный сбор не перезаписывает свежий полноценный ответ", async () => {
+    const {env}=makeEnv(); env.COMMENTS_CACHE_V2="1";
+    threadsMock.fetchCommentsByCode.mockResolvedValueOnce({status:"ok",data:[{author:"a",text:"x"},{author:"b",text:"y"}],expected:2,expectedConfirmed:true})
+      .mockResolvedValueOnce({status:"ok",data:[{author:"a",text:"x"}],expected:2,expectedConfirmed:true,partial:true});
+    const url="https://threadsviewer.online/api/comments/zuck/1?code=DAbc_12-xY&r=2";
+    await worker.fetch(new Request(url,{headers:{"cf-connecting-ip":"203.0.113.3"}}),env,ctx);
+    await new Promise(r=>setTimeout(r,2));
+    const partial:any=await (await worker.fetch(new Request(url+"&refresh=1",{headers:{"cf-connecting-ip":"203.0.113.3"}}),env,ctx)).json();
+    expect(partial.partial).toBe(true);
+    const cached:any=await (await worker.fetch(new Request(url,{headers:{"cf-connecting-ip":"203.0.113.3"}}),env,ctx)).json();
+    expect(cached).toMatchObject({quality:"complete",cached:true}); expect(cached.comments).toHaveLength(2);
+  });
+  it("v2: ограничения автора инвалидируют сохранённый ответ",async()=>{
+    const {env}=makeEnv(); env.COMMENTS_CACHE_V2="1";
+    threadsMock.fetchCommentsByCode.mockResolvedValueOnce({status:"ok",data:[{author:"a",text:"x"}],expected:1,expectedConfirmed:true})
+      .mockResolvedValue({status:"access_restricted",data:null});
+    const url="https://threadsviewer.online/api/comments/zuck/1?code=DAbc_12-xY&r=1";
+    const request=(suffix="")=>new Request(url+suffix,{headers:{"cf-connecting-ip":"203.0.113.4"}});
+    await worker.fetch(request(),env,ctx);
+    expect((await worker.fetch(request("&refresh=1"),env,ctx)).status).toBe(403);
+    expect((await worker.fetch(request(),env,ctx)).status).toBe(403);
+  });
+  it("v2: одновременные обычный запрос и refresh могут ожидать один сбор",async()=>{
+    const {env}=makeEnv(); env.COMMENTS_CACHE_V2="1"; env.COMMENTS_SINGLEFLIGHT="1";
+    let finish!: (value:any)=>void; threadsMock.fetchCommentsByCode.mockImplementationOnce(()=>new Promise(r=>{finish=r;}));
+    const url="https://threadsviewer.online/api/comments/zuck/1?code=DAbc_12-xY&r=1";
+    const request=(suffix="")=>new Request(url+suffix,{headers:{"cf-connecting-ip":"203.0.113.5"}});
+    const calls=[worker.fetch(request(),env,ctx),worker.fetch(request("&refresh=1"),env,ctx)];
+    for(let i=0;i<50&&!finish;i++) await new Promise(r=>setTimeout(r,0));
+    expect(threadsMock.fetchCommentsByCode).toHaveBeenCalledTimes(1);
+    finish({status:"ok",data:[{author:"a",text:"x"}],expected:1,expectedConfirmed:true});
+    expect((await Promise.all(calls)).map(r=>r.status)).toEqual([200,200]);
+  });
+  it("v2: таймер не скрывает известное ограничение автора от другого клиента",async()=>{
+    const {env}=makeEnv(); env.COMMENTS_CACHE_V2="1";env.COMMENTS_REFRESH_COOLDOWN_SECONDS="120";
+    threadsMock.fetchCommentsByCode.mockResolvedValueOnce({status:"ok",data:[{author:"a",text:"x"}],expected:1,expectedConfirmed:true})
+      .mockResolvedValueOnce({status:"access_restricted",data:null});
+    const url="https://threadsviewer.online/api/comments/zuck/1?code=DAbc_12-xY&r=1";
+    const request=(suffix="")=>new Request(url+suffix,{headers:{"cf-connecting-ip":"203.0.113.6"}});
+    await worker.fetch(request(),env,ctx);
+    expect((await worker.fetch(request("&refresh=1"),env,ctx)).status).toBe(403);
+    const again=await worker.fetch(request("&refresh=1"),env,ctx);
+    expect(again.status).toBe(403);expect(await again.json()).toMatchObject({status:"access_restricted"});
+  });
+  it("v2: после подтверждённого 404 сохранённый результат не выдаётся", async () => {
+    const {env}=makeEnv(); env.COMMENTS_CACHE_V2="1";
+    threadsMock.fetchCommentsByCode.mockResolvedValueOnce({status:"ok",data:[{author:"a",text:"x"}],expected:1,expectedConfirmed:true})
+      .mockResolvedValueOnce({status:"post_not_found",data:null}).mockResolvedValueOnce({status:"post_not_found",data:null});
+    const url="https://threadsviewer.online/api/comments/zuck/1?code=DAbc_12-xY&r=1";
+    await worker.fetch(new Request(url),env,ctx);
+    expect((await worker.fetch(new Request(url+"&refresh=1"),env,ctx)).status).toBe(404);
+    expect((await worker.fetch(new Request(url),env,ctx)).status).toBe(404);
+    expect(threadsMock.fetchCommentsByCode).toHaveBeenCalledTimes(3);
+  });
   it("without a code falls back to the old index-based path", async () => {
     const { env } = makeEnv();
     threadsMock.fetchComments.mockResolvedValue({ status: "post_not_found", data: null });
-    const res = await worker.fetch(new Request("https://threadsviewer.online/api/comments/zuck/5"), env, ctx);
+    const res = await worker.fetch(new Request("https://threadsviewer.online/api/comments/zuck/5", {headers:{"cf-connecting-ip":"203.0.113.9"}}), env, ctx);
     expect(res.status).toBe(404);
     expect(threadsMock.fetchComments).toHaveBeenCalledWith(env, "zuck", 5, 30);
   });

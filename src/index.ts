@@ -1,3 +1,5 @@
+import { makeRequestMetric, writeRequestMetric, markJoined, markHttpFirst, markCommentRepeat } from "./experimentMetrics";
+import { classifyCommentCache, commentCacheUsable, commentCacheBody, commentCacheTtl, commentRefreshScope, type CommentCacheEntry } from "./commentCache";
 import { CommentFlights, commentFlightKey } from "./commentFlights";
 import { diagDue, lastCronAt, parseHistory, runDiagnostics, sendDiagToAdmins } from "./diagnostics";
 import { isPostCode } from "./postCode";
@@ -867,21 +869,26 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       return handleImageProxy(request);
     }
 
+    // Эксперимент срока свежести: только сайт, без продления возраста в Edge/браузере.
+    const extendedWebProfileCache = env.WEB_PROFILE_CACHE_MINUTES === "90";
+    const webProfileTtl = extendedWebProfileCache ? 90 : undefined;
+
     // Просмотр конкретного поста: /@username/post/:postId, /user/username/post/:postId, /profile/username/post/:postId
     const postMatch = url.pathname.match(/^\/(?:@|profile\/|user\/|u\/)?([A-Za-z0-9._]+)\/post\/([A-Za-z0-9._-]+)\/?$/);
     if (postMatch) {
       const username = postMatch[1].toLowerCase();
       const targetPostId = postMatch[2];
       const postTrack = await trackSite("post", "WEB_POST_VIEW", `Пост @${username}/post/${targetPostId}`);
-      const edgeHit = await matchEdgeCache(request);
+      const edgeHit = extendedWebProfileCache ? null : await matchEdgeCache(request);
       if (edgeHit) return edgeHit;
 
       const db = new Database(env);
       trackLatency(postTrack.isAdmin, postTrack.cls);
       const { isPremium, newAuthCookie } = await checkPremiumUser(request, env);
-      const fresh = await db.cache<ProfileData>(username, "web_profile");
+      const fresh = await db.cache<ProfileData>(username, "web_profile", 0, webProfileTtl);
       const cached = fresh || (await staleProfile(db, username));
       let res = renderProfilePage(env, username, cached, null, lang, isPremium, country, targetPostId, url.origin);
+      if (extendedWebProfileCache) res.headers.set("cache-control", "no-store");
       if (newAuthCookie) {
         res = new Response(res.body, res);
         res.headers.append("Set-Cookie", newAuthCookie);
@@ -900,7 +907,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       }
       const profileTrack = await trackSite("profile", "WEB_VIEW", `Переход на @${username}`);
       const isAdmin = profileTrack.isAdmin;
-      const edgeHit = await matchEdgeCache(request);
+      const edgeHit = extendedWebProfileCache ? null : await matchEdgeCache(request);
       if (edgeHit) return edgeHit;
 
       const db = new Database(env);
@@ -910,7 +917,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       if (forceRefresh) {
         ctx.waitUntil(db.deleteCache(username, "web_profile").catch(() => {}));
       }
-      const cached = forceRefresh ? null : await db.cache<any>(username, "web_profile");
+      const cached = forceRefresh ? null : await db.cache<any>(username, "web_profile", 0, webProfileTtl);
       if (cached && Array.isArray(cached.posts)) {
         const cleanPosts = cached.posts.filter((p: any) => !p.author || p.author.toLowerCase() === username);
         if (cleanPosts.length !== cached.posts.length) {
@@ -918,7 +925,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           if (cleanPosts.length === 0) {
             ctx.waitUntil(db.deleteCache(username, "web_profile").catch(() => {}));
           } else {
-            ctx.waitUntil(db.setCache(username, "web_profile", cached).catch(() => {}));
+            if (!extendedWebProfileCache) ctx.waitUntil(db.setCache(username, "web_profile", cached).catch(() => {}));
           }
         }
       }
@@ -929,6 +936,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const initialData = isNotFound ? null : ((cached || stale) as ProfileData);
       const errorMsg = isNotFound ? (lang === "en" ? "Profile Not Found in Threads" : "Профиль не найден в Threads") : null;
       let res = renderProfilePage(env, username, initialData, errorMsg, lang, isPremium, country, undefined, url.origin);
+      if (extendedWebProfileCache) res.headers.set("cache-control", "no-store");
       if (isNotFound) {
         res = new Response(res.body, {
           status: 404,
@@ -978,7 +986,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         ctx.waitUntil(db.logEvent(0, isMoreReq ? "web_more" : "web_api", username).catch(() => {}));
       }
 
-      const edgeHit = await matchEdgeCache(request);
+      const edgeHit = extendedWebProfileCache ? null : await matchEdgeCache(request);
       if (edgeHit) return edgeHit;
 
       // ==========================================
@@ -991,7 +999,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       if (url.searchParams.get("more") === "1") {
         const have = Math.max(0, Math.min(MORE_POSTS_MAX, parseInt(url.searchParams.get("have") || "0", 10) || 0));
         const noStore = { "cache-control": "no-store" };
-        const cachedRaw = await db.cache<any>(username, "web_profile");
+        const cachedRaw = await db.cache<any>(username, "web_profile", 0, webProfileTtl);
         const cachedOk = cachedRaw && !cachedRaw.notFound && cachedRaw.status !== "user_not_found" ? cachedRaw : null;
         const basePosts: any[] = Array.isArray(cachedOk?.posts)
           ? cachedOk.posts.filter((p: any) => !p.author || String(p.author).toLowerCase() === username)
@@ -1028,6 +1036,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         const target = Math.min(MORE_POSTS_MAX, Math.max(have, basePosts.length) + MORE_POSTS_STEP);
         const flightKey = `${username}#more${target}`;
         let morePromise = inFlightProfileFetches.get(flightKey);
+        if (morePromise) markJoined(request, env.EXPERIMENT_REQUEST_METRICS === "1");
         if (!morePromise) {
           await logSystem(env, "info", "api", `[API_MORE] @${username}: догружаем посты (есть ${have}, цель ${target})`);
           morePromise = fetchProfileWithPosts(env, username, target, { browserPurpose: "more" });
@@ -1086,7 +1095,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       if (forceRefresh) {
         ctx.waitUntil(db.deleteCache(username, "web_profile").catch(() => {}));
       }
-      const cached = forceRefresh ? null : await db.cache<any>(username, "web_profile");
+      const cached = forceRefresh ? null : await db.cache<any>(username, "web_profile", 0, webProfileTtl);
       if (cached) {
         trackLatency(isAdmin, apiTrack.cls);
         if (cached.notFound || cached.status === "user_not_found") {
@@ -1099,7 +1108,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           }, {
             status: 404,
             headers: {
-              "cache-control": "public, max-age=900, s-maxage=900",
+              "cache-control": extendedWebProfileCache ? "no-store" : "public, max-age=900, s-maxage=900",
             },
           });
           putEdgeCache(request, res, ctx, 900);
@@ -1112,14 +1121,14 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
             if (cleanPosts.length === 0) {
               ctx.waitUntil(db.deleteCache(username, "web_profile").catch(() => {}));
             } else {
-              ctx.waitUntil(db.setCache(username, "web_profile", cached).catch(() => {}));
+              if (!extendedWebProfileCache) ctx.waitUntil(db.setCache(username, "web_profile", cached).catch(() => {}));
             }
           }
         }
         await logSystem(env, "info", "api", `[API_CACHE] Отдан кеш для @${username} (${cached.posts?.length || 0} постов)`);
         const res = Response.json({ ok: true, cached: true, ...cached }, {
           headers: {
-            "cache-control": "public, max-age=600, s-maxage=900, stale-while-revalidate=1800",
+            "cache-control": extendedWebProfileCache ? "no-store" : "public, max-age=600, s-maxage=900, stale-while-revalidate=1800",
           },
         });
         putEdgeCache(request, res, ctx, 900);
@@ -1181,6 +1190,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
             await logSystem(env, "info", "api", `[API_DEDUP] @${username} уже скачивается другим сервером - ждём результат`);
             const shared = await waitForSharedProfile(db, username, lockScope);
             if (shared) {
+              markJoined(request, env.EXPERIMENT_REQUEST_METRICS === "1");
               trackLatency(isAdmin, apiTrack.cls);
               if (shared.notFound || shared.status === "user_not_found") {
                 return Response.json({ ok: false, cached: true, status: "user_not_found", error: "Профиль не найден в Threads" }, { status: 404, headers: { "cache-control": "no-store" } });
@@ -1191,13 +1201,15 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
             // Чужая загрузка не дала результата за отведённое время - качаем сами
           }
           await logSystem(env, "info", "api", `[API_FETCH] Запуск скрапера для @${username} (аккаунтов доступно: ${counts.alive})`);
-          fetchPromise = fetchProfileWithPosts(env, username, 20, { webFirstScreen: true });
+          fetchPromise = fetchProfileWithPosts(env, username, 20, { webFirstScreen: true,
+            ...(env.EXPERIMENT_REQUEST_METRICS === "1" ? {onHttpFirst: observation => markHttpFirst(request, observation)} : {}) });
           inFlightProfileFetches.set(username, fetchPromise);
           fetchPromise.finally(() => {
             inFlightProfileFetches.delete(username);
             ctx.waitUntil(db.clearState(lockScope, "scrape_lock").then(() => {}, () => {}));
           });
         } else {
+          markJoined(request, env.EXPERIMENT_REQUEST_METRICS === "1");
           await logSystem(env, "info", "api", `[API_DEDUP] Запрос @${username} подключен к текущему скраперу`);
         }
 
@@ -1218,7 +1230,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           }
           const res = Response.json({ ok: true, cached: false, ...fetched.data }, {
             headers: {
-              "cache-control": "public, max-age=600, s-maxage=900, stale-while-revalidate=1800",
+              "cache-control": extendedWebProfileCache ? "no-store" : "public, max-age=600, s-maxage=900, stale-while-revalidate=1800",
             },
           });
           putEdgeCache(request, res, ctx, 900);
@@ -1242,7 +1254,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           }, {
             status: 404,
             headers: {
-              "cache-control": "public, max-age=120, s-maxage=120",
+              "cache-control": extendedWebProfileCache ? "no-store" : "public, max-age=120, s-maxage=120",
             },
           });
           putEdgeCache(request, res, ctx, 120);
@@ -1281,9 +1293,11 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const username = commentsMatch[1].toLowerCase();
       const postIndex = Number(commentsMatch[2]);
       const refresh = url.searchParams.get("refresh") === "1";
+      const cacheV2 = env.COMMENTS_CACHE_V2 === "1";
       // С pr74 сайт передаёт код поста: комментарии открываются прямо по ссылке поста
       const codeParam = url.searchParams.get("code") || "";
       const postCode = isPostCode(codeParam) ? codeParam : "";
+      if (postCode && env.EXPERIMENT_REQUEST_METRICS === "1" && env.DB) await markCommentRepeat(request, env.DB, username, postCode).catch(() => {});
       // r=N - число ответов по счётчику поста (с pr86; раньше r=1 - «ответы есть»).
       // Нужно, чтобы отличать «собрано 1 из ~40» от успеха и не кэшировать неполный список надолго.
       const expectedReplies = parseExpectedReplies(url.searchParams.get("r"));
@@ -1294,12 +1308,21 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       if (!cmtTrack.isAdmin && cmtTrack.cls.kind === "human") {
         ctx.waitUntil(db.logEvent(0, "web_comments", `${username}:${postIndex}`).catch(() => {}));
       }
-      if (!refresh) {
+      if (!refresh && !cacheV2) {
         const edgeHit = await matchEdgeCache(request);
         if (edgeHit) return edgeHit;
       }
       const cacheKey = postCode ? `${username}_cmtc_${postCode}` : `${username}_cmt_${postIndex}`;
-      if (!refresh) {
+      // Два компонента кодируются отдельно: ник и код могут содержать подчёркивания.
+      const cacheV2Key = JSON.stringify([username, postCode]);
+      if (!refresh && cacheV2 && postCode) {
+        const saved = await db.cacheStale<CommentCacheEntry>(cacheV2Key, "comments_v2", 3 * 60 * 60_000).catch(() => null);
+        if (saved && commentCacheUsable(saved.data, saved.ageMs, expectedReplies, env)) {
+          trackLatency(cmtTrack.isAdmin, cmtTrack.cls);
+          return Response.json(commentCacheBody({...saved.data, expected:Math.max(saved.data.expected || 0, expectedReplies)}), {headers:{"cache-control":"no-store"}});
+        }
+      }
+      if (!refresh && !cacheV2) {
         const cached = await db.cache<Comment[]>(cacheKey, "comments");
         // Пустой список из кэша не отдаём: раньше однажды пустой ответ держался 30 минут
         if (cached && cached.length) {
@@ -1315,7 +1338,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       }
 
       if (!env.BROWSER) {
-        return Response.json({ ok: false, error: "Сервис временно недоступен. Повторите попытку позже." }, { status: 503 });
+        return Response.json({ ok: false, error: "Сервис временно недоступен. Повторите попытку позже." }, { status: 503, ...(cacheV2 ? {headers:{"cache-control":"no-store"}} : {}) });
       }
 
       const clientIp = request.headers.get("cf-connecting-ip") || "unknown";
@@ -1338,17 +1361,45 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         }
       }
 
+      let refreshUntil = 0;
+      // Дополнительный эксперимент: межсерверный интервал только для ручного refresh по стабильному коду.
+      if (cacheV2 && refresh && postCode && env.COMMENTS_REFRESH_COOLDOWN_SECONDS === "120") {
+        const scope = await commentRefreshScope(username, postCode);
+        const intervalMs = 120_000;
+        const acquired = await db.tryLock(scope, "comment_refresh", intervalMs).catch(() => false);
+        if (!acquired) {
+          const when = Number(await db.state(scope, "comment_refresh").catch(() => "0")) || Date.now();
+          const retryAfter = Math.max(1, Math.ceil((when + intervalMs - Date.now()) / 1000));
+          const saved = await db.cacheStale<CommentCacheEntry>(cacheV2Key, "comments_v2", 3 * 60 * 60_000).catch(() => null);
+          // Если известен запрет или удаление, таймер не должен скрывать это от другого клиента.
+          if (saved?.data.kind === "invalid") {
+            const restricted = saved.data.invalidStatus === "access_restricted";
+            return Response.json({ok:false, status:restricted ? "access_restricted" : "post_not_found", error:restricted ? "Ответы ограничены автором" : "Пост не найден в Threads"},
+              {status:restricted ? 403 : 404, headers:{"cache-control":"no-store"}});
+          }
+          if (saved && commentCacheUsable(saved.data, saved.ageMs, expectedReplies, env)) {
+            return Response.json({...commentCacheBody({...saved.data, expected:Math.max(saved.data.expected || 0, expectedReplies)}), retryAfter}, {headers:{"cache-control":"no-store"}});
+          }
+          return Response.json({ok:false, status:"refresh_cooldown", error:"Обновление уже запрошено. Повторите позже.", retryAfter},
+            {status:429, headers:{"cache-control":"no-store", "retry-after":String(retryAfter)}});
+        }
+        refreshUntil = Date.now() + intervalMs;
+      }
+      const commentFetchStartedAt = new Date().toISOString();
       try {
         // Объединяем только стабильный код поста; числовая позиция может измениться.
         // Права проверены до объединения, варианты и refresh остаются раздельными.
-        const loadByCode = () => fetchCommentsByCode(env, username, postCode, 30, expectedReplies);
+        const loadByCode = () => cacheV2
+          ? fetchCommentsByCode(env, username, postCode, 30, expectedReplies, "comments", true)
+          : fetchCommentsByCode(env, username, postCode, 30, expectedReplies);
+        const flightKey = commentFlightKey({ username, code: postCode,
+          replies: url.searchParams.get("r"), refresh: cacheV2 ? false : refresh,
+          access: isAuthAdmin ? "admin" : isPremium ? "premium" : "public",
+          language: request.headers.get("accept-language") || "" });
+        const flights = postCode && env.COMMENTS_SINGLEFLIGHT === "1" ? commentsFlightsFor(env) : null;
+        if (flights?.has(flightKey)) markJoined(request, env.EXPERIMENT_REQUEST_METRICS === "1");
         const fetched = postCode
-          ? env.COMMENTS_SINGLEFLIGHT === "1"
-            ? await commentsFlightsFor(env).run(commentFlightKey({ username, code: postCode,
-                replies: url.searchParams.get("r"), refresh,
-                access: isAuthAdmin ? "admin" : isPremium ? "premium" : "public",
-                language: request.headers.get("accept-language") || "" }), loadByCode)
-            : await loadByCode()
+          ? flights ? await flights.run(flightKey, loadByCode) : await loadByCode()
           : await fetchComments(env, username, postIndex, 30);
         // Счётчик самого поста со страницы поста точнее числа из ленты (pr101: у цитат было «0 из ~71»)
         const realExpected = typeof (fetched as { expected?: number }).expected === "number" ? (fetched as { expected?: number }).expected as number : expectedReplies;
@@ -1370,6 +1421,24 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         if (emptyButExpected) {
           ctx.waitUntil(logSystem(env, "warn", "scraper", `Комментарии ${cmtTarget}: счётчик показывает ответы, а собрано 0 (аккаунт ${fetched.account || "?"})`).catch(() => {}));
         }
+        if (cacheV2) {
+          const inaccessible = fetched.status === "post_not_found" || fetched.status === "user_not_found" || fetched.status === "access_restricted";
+          if (postCode && inaccessible) {
+            // Старый хороший результат не должен воскреснуть после установленного удаления.
+            await db.setCommentCache(cacheV2Key, {kind:"invalid", invalidStatus:fetched.status}, commentFetchStartedAt, 0)
+              .catch(() => db.deleteCache(cacheV2Key, "comments_v2").catch(() => {}));
+            await db.deleteCache(cacheKey, "comments").catch(() => {});
+          }
+          if (fetched.status === "ok" && fetched.data) {
+            const entry = classifyCommentCache(fetched);
+            if (postCode && entry && commentCacheTtl(env, entry.kind) > 0) {
+              await db.setCommentCache(cacheV2Key, entry, commentFetchStartedAt, commentCacheTtl(env, "complete") * 1000).catch(() => {});
+            }
+            const retryAfter = refreshUntil ? Math.max(0, Math.ceil((refreshUntil - Date.now()) / 1000)) : 0;
+            if (entry) return Response.json({...commentCacheBody(entry), cached:false, ...(retryAfter ? {retryAfter} : {})}, {headers:{"cache-control":"no-store"}});
+            return Response.json({ok:true, cached:false, comments:fetched.data, unknown:true, ...(retryAfter ? {retryAfter} : {})}, {headers:{"cache-control":"no-store"}});
+          }
+        }
         if (fetched.status === "ok" && fetched.data && !fetched.data.length) {
           // Пустой результат не кешируем - следующая попытка снова пойдёт в Threads
           return Response.json({ ok: true, cached: false, comments: [], expected: realExpected > 0 }, { headers: { "cache-control": "no-store" } });
@@ -1390,12 +1459,13 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         }
         // Ошибка - это НЕ «комментариев нет». Пользователю без внутренних деталей.
         const notFound = fetched.status === "post_not_found" || fetched.status === "user_not_found";
+        const restricted = fetched.status === "access_restricted";
         return Response.json({
           ok: false,
           status: fetched.status,
-          error: notFound ? "Пост не найден в Threads" : "Не удалось загрузить комментарии из Threads",
-          retryAfter: notFound ? undefined : 30,
-        }, { status: notFound ? 404 : 503, headers: { "cache-control": "no-store" } });
+          error: notFound ? "Пост не найден в Threads" : restricted ? "Ответы ограничены автором" : "Не удалось загрузить комментарии из Threads",
+          retryAfter: notFound || restricted ? undefined : 30,
+        }, { status: notFound ? 404 : restricted ? 403 : 503, headers: { "cache-control": "no-store" } });
       } catch (err) {
         if (!isAuthAdmin) {
           ctx.waitUntil(trackScrape(env, "comments", "exception", 0, Date.now() - reqStart, cmtTarget, String(err)).catch(() => {}));
@@ -1474,8 +1544,15 @@ export default {
     // www.<домен> -> основной домен (иначе Google видит две копии сайта)
     const hostRedirect = canonicalHostRedirect(request, env);
     if (hostRedirect) return hostRedirect;
+    // Дополнительные метрики не влияют на ответ и не сохраняют содержимое.
+    const startedAt = Date.now();
+    const response = await handleFetch(request, env, ctx);
+    if (env.EXPERIMENT_REQUEST_METRICS === "1") {
+      ctx.waitUntil(makeRequestMetric(request, response, startedAt, env.VERSION || "unknown")
+        .then(metric => writeRequestMetric(env, metric)).catch(() => {}));
+    }
     // Счётчик Яндекс Метрики во все HTML-страницы сайта (кроме админки и /stats), если задан YANDEX_METRIKA_ID
-    return withMetrika(request, env, await handleFetch(request, env, ctx));
+    return withMetrika(request, env, response);
   },
 
   async queue(batch: MessageBatch<TelegramUpdate>, env: Env) {

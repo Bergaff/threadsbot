@@ -15,12 +15,14 @@ import { Bot } from "../src/bot";
 
 function makeEnv(cache = new Map<string, string>()) {
   const state = new Map<string, string>();
+  const metrics: any[] = [];
   const DB: any = {
     prepare(sql: string) {
       let args: any[] = [];
       const stmt: any = {
         bind: (...a: any[]) => { args = a; return stmt; },
         run: async () => {
+          if (sql.includes("experiment_request_v1")) metrics.push(JSON.parse(args[0]));
           if (/INSERT INTO bot_state/.test(sql)) state.set(`${args[0]}|${args[1]}`, String(args[2]));
           if (/DELETE FROM bot_state/.test(sql)) state.delete(`${args[0]}|${args[1]}`);
           return { meta: { changes: 1 } };
@@ -36,7 +38,7 @@ function makeEnv(cache = new Map<string, string>()) {
     },
     async batch(stmts: any[]) { for (const s of stmts) await s.run(); return []; },
   };
-  return { DB, WEBHOOK_SECRET: "s", TELEGRAM_TOKEN: "t", BOT_USERNAME: "threadsreaderbot" } as any;
+  return { DB, WEBHOOK_SECRET: "s", TELEGRAM_TOKEN: "t", BOT_USERNAME: "threadsreaderbot", metrics } as any;
 }
 
 function tgMock(failSendMessage = false) {
@@ -58,6 +60,17 @@ const press = (bot: Bot, data: string) => bot.update({ update_id: 1, callback_qu
 afterEach(() => { vi.unstubAllGlobals(); threadsMock.fetchPosts.mockReset(); });
 
 describe("bot: post pages", () => {
+  it("метрики TG не содержат ник, сообщения или ID и не меняют доставку",async()=>{
+    const calls=tgMock(), env=makeEnv(); env.EXPERIMENT_REQUEST_METRICS="1";
+    threadsMock.fetchPosts.mockResolvedValue({status:"ok",data:posts});
+    await press(new Bot(env),"img:zuck:1");
+    expect(env.metrics).toHaveLength(1);
+    expect(env.metrics[0]).toMatchObject({c:"bot_posts",traffic:"telegram",success:true,posts:5});
+    expect(JSON.stringify(env.metrics)).not.toContain("zuck");
+    expect(JSON.stringify(env.metrics)).not.toContain("post 6");
+    expect(calls.some(c=>c.method==="sendMessage" && String(c.body.text).includes("post 6"))).toBe(true);
+  });
+
   it("screenshots page 2 (6–10) are taken for posts 6–10, not only for the first 5", async () => {
     const calls = tgMock();
     // скриншоты есть у 6 и 7, у 8–10 не получились

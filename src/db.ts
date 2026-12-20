@@ -1,3 +1,4 @@
+import type { RequestSummary } from "./experimentMetrics";
 import type { LifecycleRow } from "./browserMetrics";
 import { LIMITS, cacheTtlMinutes, type Env, excludedIds } from "./config";
 import { percentile } from "./analytics";
@@ -12,6 +13,7 @@ export type StateName =
   | "fetch_lock"
   /** Межсерверная блокировка «профиль уже скачивается» (scope scrape:<username>), значение - Date.now() */
   | "scrape_lock"
+  | "comment_refresh"
   /** IndexNow: профиль уже отправлен (scope indexnow:<username>), значение - Date.now() */
   | "indexnow_lock"
   /** IndexNow: результат последней отправки (JSON) */
@@ -187,12 +189,12 @@ export class Database {
     return (res.results || []).map(r => Number(r.user_id));
   }
 
-  async cache<T>(username:string, mode:string, page=0): Promise<T|null> {
+  async cache<T>(username:string, mode:string, page=0, ttlOverrideMinutes?:number): Promise<T|null> {
     if (!this.db?.prepare) return null;
     const row = await this.db.prepare("SELECT data,cached_at FROM cache WHERE username=? AND mode=? AND page=?").bind(username,mode,page).first<{data:string;cached_at:string}>();
     if (!row) return null;
     const age = Date.now() - new Date(row.cached_at).getTime();
-    if (age >= cacheTtlMinutes(mode) * 60_000) return null;
+    if (age >= (ttlOverrideMinutes ?? cacheTtlMinutes(mode)) * 60_000) return null;
     try {
       const parsed = JSON.parse(row.data) as any;
       if (parsed && (parsed.notFound || parsed.status === "user_not_found")) {
@@ -225,6 +227,17 @@ export class Database {
   setCache(username:string, mode:string, data:unknown, page=0) {
     if (!this.db?.prepare) return Promise.resolve() as any;
     return this.db.prepare("INSERT INTO cache VALUES(?,?,?,?,?) ON CONFLICT(username,mode,page) DO UPDATE SET data=excluded.data,cached_at=excluded.cached_at").bind(username,mode,page,JSON.stringify(data),now()).run();
+  }
+  /** Новая запись не может перезаписать более свежий результат или подтверждённое закрытие доступа. */
+  async setCommentCache(key: string, data: {kind: string; invalidStatus?: string}, startedAt: string, preserveCompleteMs: number) {
+    if (!this.db?.prepare) return;
+    const oldCompleteCutoff = new Date(Date.now() - preserveCompleteMs).toISOString();
+    await this.db.prepare(`INSERT INTO cache VALUES(?, 'comments_v2', 0, ?, ?)
+      ON CONFLICT(username,mode,page) DO UPDATE SET data=excluded.data,cached_at=excluded.cached_at
+      WHERE ? = 'invalid' OR (cache.cached_at < ? AND (
+        ? = 'complete' OR cache.cached_at < ? OR
+        CASE WHEN json_valid(cache.data) THEN COALESCE(json_extract(cache.data,'$.kind'),'') <> 'complete' ELSE 1 END
+      ))`).bind(key, JSON.stringify(data), now(), data.kind, startedAt, data.kind, oldCompleteCutoff).run();
   }
   deleteCache(username:string, mode:string, page=0) {
     if (!this.db?.prepare) return Promise.resolve() as any;
@@ -424,13 +437,75 @@ export class Database {
     };
   }
 
+  /** Один итог на web-запрос. P50/p95 считаются SQL по одинаковым скользящим UTC-окнам. */
+  async experimentRequestSummary(nowMs = Date.now()): Promise<RequestSummary[]> {
+    const upper = new Date(nowMs).toISOString(), one = new Date(nowMs-86_400_000).toISOString(), seven = new Date(nowMs-7*86_400_000).toISOString();
+    const q = `WITH e AS (
+      SELECT timestamp ts, json_extract(event_data,'$.c') c, CAST(json_extract(event_data,'$.ms') AS INTEGER) ms,
+        json_extract(event_data,'$.ok') ok, json_extract(event_data,'$.success') success,
+        json_extract(event_data,'$.quality') quality, COALESCE(json_extract(event_data,'$.posts'),0) posts,
+        json_extract(event_data,'$.source') source, json_extract(event_data,'$.refresh') refresh, json_extract(event_data,'$.joined') joined,
+        json_extract(event_data,'$.traffic') traffic, json_extract(event_data,'$.httpReason') httpReason,
+        json_extract(event_data,'$.httpCount') httpCount, json_extract(event_data,'$.httpPausedAfter') httpPausedAfter,
+        json_extract(event_data,'$.repeatAgeMs') repeatAgeMs, json_extract(event_data,'$.result') result
+      FROM user_events WHERE event_type='experiment_request_v1' AND timestamp>=? AND timestamp<=?
+        AND json_valid(event_data) AND json_extract(event_data,'$.v')=?
+    ), periods AS (SELECT '7d' period, ? cutoff UNION ALL SELECT '24h', ?), ranked AS (
+      SELECT e.*,period, ROW_NUMBER() OVER (PARTITION BY period,c ORDER BY ms) rn,
+        COUNT(*) OVER (PARTITION BY period,c) n FROM e JOIN periods ON e.ts>=periods.cutoff
+    ) SELECT c category, period, COUNT(*) requests, SUM(CASE WHEN success=1 THEN 1 ELSE 0 END) successes,
+      SUM(CASE WHEN ok=0 THEN 1 ELSE 0 END) errors,
+      SUM(CASE WHEN quality IN ('complete','confirmed_empty') THEN 1 ELSE 0 END) AS "full",
+      SUM(CASE WHEN quality IN ('partial','expected_empty') THEN 1 ELSE 0 END) partial,
+      SUM(CASE WHEN quality='unknown' THEN 1 ELSE 0 END) unknown, SUM(posts) posts,
+      MAX(CASE WHEN rn=(n+1)/2 THEN ms END) p50, MAX(CASE WHEN rn=(95*n+99)/100 THEN ms END) p95,
+      SUM(CASE WHEN source='edge' THEN 1 ELSE 0 END) edge,
+      SUM(CASE WHEN source='d1_or_shared' THEN 1 ELSE 0 END) d1,
+      SUM(CASE WHEN source='http' THEN 1 ELSE 0 END) http,
+      SUM(CASE WHEN source='browser' THEN 1 ELSE 0 END) browser,
+      SUM(CASE WHEN refresh=1 THEN 1 ELSE 0 END) refresh, SUM(CASE WHEN joined=1 THEN 1 ELSE 0 END) joined,
+      SUM(CASE WHEN traffic='human' THEN 1 ELSE 0 END) human,
+      SUM(CASE WHEN traffic NOT IN ('human','telegram') THEN 1 ELSE 0 END) robots,
+      SUM(CASE WHEN traffic='telegram' THEN 1 ELSE 0 END) telegram,
+      SUM(CASE WHEN httpReason='success' THEN 1 ELSE 0 END) httpSuccess,
+      SUM(CASE WHEN httpReason='few_posts' THEN 1 ELSE 0 END) httpFew,
+      SUM(CASE WHEN httpReason='unavailable' THEN 1 ELSE 0 END) httpUnavailable,
+      SUM(CASE WHEN httpReason='exception' THEN 1 ELSE 0 END) httpException,
+      SUM(CASE WHEN httpReason='paused' THEN 1 ELSE 0 END) httpPaused,
+      SUM(CASE WHEN httpPausedAfter=1 THEN 1 ELSE 0 END) httpPauseStarts,
+      SUM(CASE WHEN httpReason IN ('success','few_posts','unavailable') AND httpCount=0 THEN 1 ELSE 0 END) feed0,
+      SUM(CASE WHEN httpReason IN ('success','few_posts','unavailable') AND httpCount BETWEEN 1 AND 4 THEN 1 ELSE 0 END) feed1to4,
+      SUM(CASE WHEN httpReason IN ('success','few_posts','unavailable') AND httpCount BETWEEN 5 AND 9 THEN 1 ELSE 0 END) feed5to9,
+      SUM(CASE WHEN httpReason IN ('success','few_posts','unavailable') AND httpCount BETWEEN 10 AND 19 THEN 1 ELSE 0 END) feed10to19,
+      SUM(CASE WHEN httpReason IN ('success','few_posts','unavailable') AND httpCount>=20 THEN 1 ELSE 0 END) feed20,
+      SUM(CASE WHEN repeatAgeMs BETWEEN 0 AND 300000 THEN 1 ELSE 0 END) repeat5m,
+      SUM(CASE WHEN repeatAgeMs BETWEEN 0 AND 3600000 THEN 1 ELSE 0 END) repeat1h,
+      SUM(CASE WHEN repeatAgeMs BETWEEN 0 AND 10800000 THEN 1 ELSE 0 END) repeat3h,
+      SUM(CASE WHEN result IN ('post_not_found','user_not_found') THEN 1 ELSE 0 END) removed,
+      SUM(CASE WHEN result='access_restricted' THEN 1 ELSE 0 END) restricted,
+      SUM(CASE WHEN result='session_expired' THEN 1 ELSE 0 END) auth,
+      SUM(CASE WHEN result IN ('service_error','browser_busy','all_dead') THEN 1 ELSE 0 END) technical,
+      SUM(CASE WHEN result='confirmed_empty' THEN 1 ELSE 0 END) confirmedEmpty,
+      SUM(CASE WHEN result='expected_empty' THEN 1 ELSE 0 END) expectedEmpty,
+      MIN(ts) first
+    FROM ranked GROUP BY c,period ORDER BY period,c`;
+    const r = await this.db.prepare(q).bind(seven,upper,String(this.env.VERSION || "unknown").slice(0,80),seven,one).all<RequestSummary>();
+    return r.results || [];
+  }
+
   /** Два одинаково ограниченных по версии скользящих окна; только новая выборка. */
-  async browserLifecycle(): Promise<LifecycleRow[]> {
-    const now = Date.now(), one = new Date(now - 86_400_000).toISOString(), seven = new Date(now - 7 * 86_400_000).toISOString();
+  async browserLifecycle(now = Date.now()): Promise<LifecycleRow[]> {
+    const one = new Date(now - 86_400_000).toISOString(), seven = new Date(now - 7 * 86_400_000).toISOString();
     const query = `WITH e AS (
       SELECT timestamp ts, json_extract(event_data,'$.p') p, json_extract(event_data,'$.o') o,
         json_extract(event_data,'$.a') a, json_extract(event_data,'$.s') s,
-        json_extract(event_data,'$.r') r, json_extract(event_data,'$.c') c
+        json_extract(event_data,'$.r') r, json_extract(event_data,'$.c') c,
+        json_extract(event_data,'$.t.accountAttempt') acct, json_extract(event_data,'$.t.willRetry') retry,
+        json_extract(event_data,'$.t.retryReason') reason, json_extract(event_data,'$.t.added') added,
+        json_extract(event_data,'$.t.accountAdded') accountAdded,
+        json_extract(event_data,'$.t.gotoMs') gotoMs, json_extract(event_data,'$.t.selectorMs') selectorMs,
+        json_extract(event_data,'$.t.initialWaitMs') initialWaitMs, json_extract(event_data,'$.t.collectMs') collectMs,
+        json_extract(event_data,'$.t.retryWaitMs') retryWaitMs, json_extract(event_data,'$.t.recollectMs') recollectMs
       FROM user_events WHERE event_type='browser_lifecycle_v1' AND timestamp>=? AND timestamp<=?
         AND json_valid(event_data) AND json_extract(event_data,'$.v')=?
     ), periods AS (SELECT '7d' period, ? cutoff UNION ALL SELECT '24h', ?)
@@ -441,7 +516,17 @@ export class Database {
       SUM(CASE WHEN c='ok' THEN 1 ELSE 0 END) closed,
       SUM(CASE WHEN c='error' THEN 1 ELSE 0 END) closeErrors,
       SUM(CASE WHEN a>1 THEN 1 ELSE 0 END) retries,
-      SUM(CASE WHEN r='rate_limit' THEN 1 ELSE 0 END) rateLimits, SUM(COALESCE(s,0)) seconds
+      SUM(CASE WHEN r='rate_limit' THEN 1 ELSE 0 END) rateLimits, SUM(COALESCE(s,0)) seconds,
+      SUM(CASE WHEN acct>1 THEN 1 ELSE 0 END) secondAccounts,
+      SUM(CASE WHEN retry=1 THEN 1 ELSE 0 END) retryPlans,
+      SUM(CASE WHEN retry=1 AND reason='logout' THEN 1 ELSE 0 END) logoutPlans,
+      SUM(CASE WHEN retry=1 AND reason='incomplete' THEN 1 ELSE 0 END) incompletePlans,
+      SUM(CASE WHEN retry=1 AND reason='timeout' THEN 1 ELSE 0 END) timeoutPlans,
+      SUM(CASE WHEN added>0 THEN 1 ELSE 0 END) usefulRescans, SUM(COALESCE(added,0)) addedRescan,
+      SUM(COALESCE(accountAdded,0)) addedAccount,
+      SUM(COALESCE(gotoMs,0)) gotoMs, SUM(COALESCE(selectorMs,0)) selectorMs,
+      SUM(COALESCE(initialWaitMs,0)) initialWaitMs, SUM(COALESCE(collectMs,0)) collectMs,
+      SUM(COALESCE(retryWaitMs,0)) retryWaitMs, SUM(COALESCE(recollectMs,0)) recollectMs
     FROM e JOIN periods ON e.ts>=periods.cutoff GROUP BY p,period ORDER BY period,p`;
     const rows = await this.db.prepare(query).bind(seven, new Date(now).toISOString(), String(this.env.VERSION || "unknown").slice(0,80), seven, one).all<LifecycleRow>();
     return (rows.results || []).map(r => ({ ...r, seconds: Number(r.seconds) || 0 }));
@@ -1014,7 +1099,7 @@ export class Database {
     }
   }
 
-  cleanup() { return this.db.batch([this.db.prepare("DELETE FROM request_log WHERE timestamp<?").bind(since(14*86_400_000)),this.db.prepare("DELETE FROM cache WHERE cached_at<? AND mode<>'web_profile'").bind(since(Math.max(LIMITS.cacheMinutes,LIMITS.commentsCacheMinutes)*60_000)),this.db.prepare("DELETE FROM cache WHERE mode='web_profile' AND cached_at<?").bind(since(STALE_PROFILE_MS)),this.db.prepare("DELETE FROM bot_state WHERE updated_at<? AND state_key IN ('waiting_support','admin_reply','indexnow_lock','scrape_lock')").bind(since(7*86_400_000)),this.db.prepare("DELETE FROM processed_updates WHERE status='done' AND updated_at<?").bind(since(7*86_400_000)),this.db.prepare("DELETE FROM user_events WHERE user_id=0 AND timestamp<?").bind(since(30*86_400_000))]); }
+  cleanup() { return this.db.batch([this.db.prepare("DELETE FROM request_log WHERE timestamp<?").bind(since(14*86_400_000)),this.db.prepare("DELETE FROM cache WHERE cached_at<? AND mode NOT IN ('web_profile','comments_v2')").bind(since(Math.max(LIMITS.cacheMinutes,LIMITS.commentsCacheMinutes)*60_000)),this.db.prepare("DELETE FROM cache WHERE mode='comments_v2' AND cached_at<?").bind(since(3*60*60_000)),this.db.prepare("DELETE FROM cache WHERE mode='web_profile' AND cached_at<?").bind(since(STALE_PROFILE_MS)),this.db.prepare("DELETE FROM bot_state WHERE updated_at<? AND state_key='comment_refresh'").bind(since(3*60*60_000)),this.db.prepare("DELETE FROM bot_state WHERE updated_at<? AND state_key IN ('waiting_support','admin_reply','indexnow_lock','scrape_lock')").bind(since(7*86_400_000)),this.db.prepare("DELETE FROM processed_updates WHERE status='done' AND updated_at<?").bind(since(7*86_400_000)),this.db.prepare("DELETE FROM user_events WHERE user_id=0 AND timestamp<?").bind(since(30*86_400_000))]); }
 }
 
 export interface Dist { count: number; median: number; p95: number; max: number }

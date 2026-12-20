@@ -1,3 +1,4 @@
+import { formatRequestSummary } from "./experimentMetrics";
 import { formatBrowserBreakdown, formatBrowserLifecycle } from "./browserMetrics";
 import { DIAG_USERNAME, parseHistory, parseReport, runDiagnostics, sendDiagToAdmins, type DiagHistoryItem, type DiagReport } from "./diagnostics";
 import { adminPassword, type Env } from "./config";
@@ -1401,7 +1402,8 @@ function renderTruthSections(env: Env, t: SiteTruth, analytics: any, retention: 
 }
 
 async function renderDashboardPage(env: Env, db: Database, statsFlash = ""): Promise<Response> {
-  const [counts, stats, system, analytics, retention, truth, statsAccess, diagRaw, diagHistRaw, rollyRows, indexNowRaw, maintenance, browserBreakdown, browserLifecycle] = await Promise.all([
+  const reportNow = Date.now();
+  const [counts, stats, system, analytics, retention, truth, statsAccess, diagRaw, diagHistRaw, rollyRows, indexNowRaw, maintenance, browserBreakdown, browserLifecycle, requestSummary] = await Promise.all([
     db.accountCounts(),
     db.accountStats() as Promise<any[]>,
     db.systemStats(),
@@ -1415,7 +1417,8 @@ async function renderDashboardPage(env: Env, db: Database, statsFlash = ""): Pro
     db.state(0, "indexnow_last").catch(() => null),
     getMaintenance(env, { fresh: true }).catch(() => null),
     db.browserBreakdown24h().catch(() => null),
-    env.BROWSER_LIFECYCLE_METRICS === "1" ? db.browserLifecycle().catch(() => null) : Promise.resolve(null),
+    env.BROWSER_LIFECYCLE_METRICS === "1" ? db.browserLifecycle(reportNow).catch(() => null) : Promise.resolve(null),
+    env.EXPERIMENT_REQUEST_METRICS === "1" ? db.experimentRequestSummary(reportNow).catch(() => null) : Promise.resolve(null),
   ]);
   const workingAccounts24h = Object.values(truth.accounts).filter(a => a.ok > 0).length;
 
@@ -1613,6 +1616,7 @@ async function renderDashboardPage(env: Env, db: Database, statsFlash = ""): Pro
       </div>
     </section>
 
+    ${env.EXPERIMENT_REQUEST_METRICS === "1" ? `<section class="admin-card"><div class="admin-card-title">Эксперимент: web API и расходы браузера</div><div style="white-space:pre-line;font-size:0.78rem;color:#aaa;">${esc(formatRequestSummary(requestSummary, env.VERSION || "unknown", browserLifecycle))}</div></section>` : ""}
     ${renderTruthSections(env, truth, analytics, retention)}
 
     ${renderDiagSection(parseReport(diagRaw), parseHistory(diagHistRaw))}
