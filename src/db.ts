@@ -1,3 +1,4 @@
+import type { LifecycleRow } from "./browserMetrics";
 import { LIMITS, cacheTtlMinutes, type Env, excludedIds } from "./config";
 import { percentile } from "./analytics";
 
@@ -421,6 +422,29 @@ export class Database {
       accountRequests: Number(accounts.requests || 0), postsSent: Number(accounts.posts || 0), accountErrors: Number(accounts.errors || 0), hourlyRequests: Number(accounts.hourly || 0),
       browserLaunches24h: count(6), browser42924h: count(7), browserSeconds24h: count(8), processingUpdates: count(9),
     };
+  }
+
+  /** Два одинаково ограниченных по версии скользящих окна; только новая выборка. */
+  async browserLifecycle(): Promise<LifecycleRow[]> {
+    const now = Date.now(), one = new Date(now - 86_400_000).toISOString(), seven = new Date(now - 7 * 86_400_000).toISOString();
+    const query = `WITH e AS (
+      SELECT timestamp ts, json_extract(event_data,'$.p') p, json_extract(event_data,'$.o') o,
+        json_extract(event_data,'$.a') a, json_extract(event_data,'$.s') s,
+        json_extract(event_data,'$.r') r, json_extract(event_data,'$.c') c
+      FROM user_events WHERE event_type='browser_lifecycle_v1' AND timestamp>=? AND timestamp<=?
+        AND json_valid(event_data) AND json_extract(event_data,'$.v')=?
+    ), periods AS (SELECT '7d' period, ? cutoff UNION ALL SELECT '24h', ?)
+    SELECT COALESCE(p,'unlabelled') purpose, period, COUNT(*) attempts,
+      SUM(CASE WHEN o IN ('opened','init_error') THEN 1 ELSE 0 END) launched,
+      SUM(CASE WHEN o='launch_error' THEN 1 ELSE 0 END) launchErrors,
+      SUM(CASE WHEN o='init_error' THEN 1 ELSE 0 END) initErrors,
+      SUM(CASE WHEN c='ok' THEN 1 ELSE 0 END) closed,
+      SUM(CASE WHEN c='error' THEN 1 ELSE 0 END) closeErrors,
+      SUM(CASE WHEN a>1 THEN 1 ELSE 0 END) retries,
+      SUM(CASE WHEN r='rate_limit' THEN 1 ELSE 0 END) rateLimits, SUM(COALESCE(s,0)) seconds
+    FROM e JOIN periods ON e.ts>=periods.cutoff GROUP BY p,period ORDER BY period,p`;
+    const rows = await this.db.prepare(query).bind(seven, new Date(now).toISOString(), String(this.env.VERSION || "unknown").slice(0,80), seven, one).all<LifecycleRow>();
+    return (rows.results || []).map(r => ({ ...r, seconds: Number(r.seconds) || 0 }));
   }
 
   /** Распределение времени завершённых сессий браузера по задачам с момента включения учёта. */

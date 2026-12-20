@@ -59,6 +59,10 @@ export interface Env {
   HTTP_FIRST?: string;
   /** Эксперимент устранения одновременных запросов комментариев: только "1" включает. */
   COMMENTS_SINGLEFLIGHT?: string;
+  /** Порог HTTP только для первого экрана сайта: 5 или 10, по умолчанию 10. */
+  WEB_HTTP_FIRST_MIN_POSTS?: string;
+  /** Временная диагностика жизненного цикла браузера: только "1" включает. */
+  BROWSER_LIFECYCLE_METRICS?: string;
 }
 
 export const LIMITS = {

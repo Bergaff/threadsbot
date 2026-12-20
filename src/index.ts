@@ -1191,7 +1191,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
             // Чужая загрузка не дала результата за отведённое время - качаем сами
           }
           await logSystem(env, "info", "api", `[API_FETCH] Запуск скрапера для @${username} (аккаунтов доступно: ${counts.alive})`);
-          fetchPromise = fetchProfileWithPosts(env, username, 20);
+          fetchPromise = fetchProfileWithPosts(env, username, 20, { webFirstScreen: true });
           inFlightProfileFetches.set(username, fetchPromise);
           fetchPromise.finally(() => {
             inFlightProfileFetches.delete(username);

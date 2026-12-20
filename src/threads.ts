@@ -59,8 +59,8 @@ export interface ProfileData {
 export interface Comment { author: string; text: string; avatar?: string; top?: number }
 export type ThreadsStatus = "ok" | "user_not_found" | "session_expired" | "no_posts" | "post_not_found" | "all_dead" | "browser_busy" | "service_error";
 type Account = { name: string; cookies: string; hourly_requests: number; hourly_reset: string };
-export type BrowserPurpose = "profile" | "more" | "bot_posts" | "comments" | "diagnostics" | "account_check" | "keepalive" | "tracking";
-type Opened = { browser: any; context: BrowserContext; page: Page; startedAt: number; purpose: BrowserPurpose };
+export type BrowserPurpose = "profile" | "more" | "bot_posts" | "comments" | "bot_comments" | "diagnostics" | "account_check" | "keepalive" | "tracking";
+type Opened = { browser: any; context: BrowserContext; page: Page; startedAt: number; purpose: BrowserPurpose; launchAttempt: number };
 
 const FREE_BROWSER_INTERVAL_MS = 3_000;
 /** Эталонный публичный профиль для проверки живости сессии аккаунта-скрапера. */
@@ -170,6 +170,14 @@ async function logBrowser(env: Env, type: string, data = "") {
   await env.DB.prepare("INSERT INTO user_events(user_id,event_type,event_data,timestamp) VALUES(0,?,?,?)").bind(type, data, iso()).run().catch(() => {});
 }
 
+/** Одна агрегированная запись на завершённую попытку, без идентификаторов и содержимого. */
+async function logBrowserLifecycle(env: Env, details: { purpose: BrowserPurpose; outcome: string; launchAttempt: number; seconds: number; reason?: string; close?: string }) {
+  if (env.BROWSER_LIFECYCLE_METRICS !== "1") return;
+  const version = String(env.VERSION || "unknown").slice(0, 80);
+  await logBrowser(env, "browser_lifecycle_v1", JSON.stringify({ v: version, p: details.purpose || "unlabelled", o: details.outcome,
+    a: details.launchAttempt, s: Math.max(0, Math.round(details.seconds * 1000) / 1000), r: details.reason || "", c: details.close || "" })).catch(() => {});
+}
+
 async function waitForBrowserSlot(env: Env) {
   const row = await env.DB.prepare("SELECT value FROM bot_state WHERE scope='system' AND state_key='browser_next_launch'").first<{ value: string }>();
   const wait = Math.min(Math.max(0, Number(row?.value || 0) - Date.now()), 4_000);
@@ -190,10 +198,11 @@ async function openBrowser(env: Env, account: Account, purpose: BrowserPurpose):
     await waitForBrowserSlot(env);
     await logBrowser(env, "browser_launch");
     let browser: any;
+    let startedAt = 0;
     try {
       const { launch } = await import("@cloudflare/playwright");
       browser = await launch(env.BROWSER);
-      const startedAt = Date.now();
+      startedAt = Date.now();
       const fp = fingerprintFor(account.name);
       const context = await browser.newContext({
         userAgent: fp.userAgent,
@@ -203,9 +212,12 @@ async function openBrowser(env: Env, account: Account, purpose: BrowserPurpose):
       });
       await addAccountCookies(context, account.cookies);
       const page = await context.newPage();
-      return { browser, context, page, startedAt, purpose };
+      return { browser, context, page, startedAt, purpose, launchAttempt: attempt + 1 };
     } catch (error) {
-      await browser?.close().catch(() => {});
+      let closeResult = browser ? "ok" : "not_opened";
+      if (browser) await browser.close().catch(() => { closeResult = "error"; });
+      await logBrowserLifecycle(env, { purpose, outcome: browser ? "init_error" : "launch_error", launchAttempt: attempt + 1,
+        seconds: startedAt ? (Date.now() - startedAt) / 1000 : 0, reason: isBrowserRateLimit(error) ? "rate_limit" : "other", close: closeResult });
       if (!isBrowserRateLimit(error)) throw error;
       await logBrowser(env, "browser_429");
       if (attempt === 1) throw new BrowserBusyError("Cloudflare Browser Run занят (лимит одновременных браузеров)");
@@ -218,14 +230,20 @@ async function openBrowser(env: Env, account: Account, purpose: BrowserPurpose):
 
 async function closeBrowser(env: Env, opened?: Opened) {
   if (!opened) return;
-  await opened.browser.close().catch(() => {});
+  let closeResult = "ok";
+  await opened.browser.close().catch(() => { closeResult = "error"; });
   const seconds = String((Date.now() - opened.startedAt) / 1000);
   if (!env.DB?.prepare) return;
   const ts = iso();
   // Один INSERT: общая метрика и разбивка относятся к одному запуску.
   await env.DB.prepare("INSERT INTO user_events(user_id,event_type,event_data,timestamp) VALUES(0,'browser_seconds',?,?),(0,'browser_purpose',?,?)")
     .bind(seconds, ts, `${opened.purpose}|${seconds}`, ts).run().catch(() => {});
+  await logBrowserLifecycle(env, { purpose: opened.purpose, outcome: "opened", launchAttempt: opened.launchAttempt,
+    seconds: Number(seconds), close: closeResult });
 }
+
+// Доступ к жизненному циклу только для изолированных тестов с mock Playwright.
+export { openBrowser as _openBrowserForTest, closeBrowser as _closeBrowserForTest };
 
 // ============================
 // СБОР ПОСТОВ И КОММЕНТАРИЕВ
@@ -1662,9 +1680,13 @@ async function collectProfileHeader(page: Page, fallbackUsername: string): Promi
 }
 
 /** Сколько постов нужно из публичной страницы, чтобы не запускать браузер (pr105) */
-export function httpFirstEnough(feedCount: number, amount: number): boolean {
+export function httpFirstEnough(feedCount: number, amount: number, minPosts = HTTP_FIRST_MIN_POSTS): boolean {
   if (amount > 20) return false; // «Загрузить ещё»: публичная страница не листает ленту
-  return feedCount >= Math.min(amount, HTTP_FIRST_MIN_POSTS);
+  return feedCount >= Math.min(amount, minPosts);
+}
+/** Не меняет настройки бота, мониторинга или догрузки. */
+export function webHttpFirstMinimum(value?: string): 5 | 10 {
+  return value === "5" ? 5 : 10;
 }
 export const HTTP_FIRST_MIN_POSTS = 10;
 
@@ -1680,7 +1702,7 @@ export function httpFirstEnabled(env: Pick<Env, "HTTP_FIRST">): boolean {
 const httpFirstHealth = { fails: 0, pausedUntil: 0 };
 export function _resetHttpFirstHealth(): void { httpFirstHealth.fails = 0; httpFirstHealth.pausedUntil = 0; }
 
-async function tryHttpFirst(env: Env, username: string, amount: number): Promise<{ data: ProfileData | null; pub?: PublicProfileResult }> {
+async function tryHttpFirst(env: Env, username: string, amount: number, minPosts = HTTP_FIRST_MIN_POSTS): Promise<{ data: ProfileData | null; pub?: PublicProfileResult }> {
   if (!httpFirstEnabled(env) || amount > 20 || Date.now() < httpFirstHealth.pausedUntil) return { data: null };
   const t0 = Date.now();
   let pub: PublicProfileResult;
@@ -1690,7 +1712,7 @@ async function tryHttpFirst(env: Env, username: string, amount: number): Promise
     return { data: null };
   }
   const feed = pub.feedPosts || [];
-  if (pub.exists === true && pub.profile && httpFirstEnough(feed.length, amount)) {
+  if (pub.exists === true && pub.profile && httpFirstEnough(feed.length, amount, minPosts)) {
     httpFirstHealth.fails = 0;
     await logSystem(env, "info", "scraper", `Успешно загружен профиль @${username}: ${Math.min(feed.length, amount)} постов без браузера (публичная страница, ${Date.now() - t0} мс)`);
     return { data: { profile: pub.profile, posts: feed.slice(0, Math.max(amount, 20)), source: "http" }, pub };
@@ -1710,7 +1732,7 @@ export async function fetchProfileWithPosts(
   env: Env,
   username: string,
   amount = 20,
-  opts: { browserOnly?: boolean; browserPurpose?: BrowserPurpose } = {}
+  opts: { browserOnly?: boolean; browserPurpose?: BrowserPurpose; webFirstScreen?: boolean } = {}
 ): Promise<{ data: ProfileData | null; status: ThreadsStatus; account?: string; error?: string }> {
   const tried: string[] = [];
   const state = await newVerdictState(env);
@@ -1718,7 +1740,7 @@ export async function fetchProfileWithPosts(
   // СНАЧАЛА БЕЗ БРАУЗЕРА (pr105). Публичная страница профиля отдаёт ленту автора готовым JSON
   // примерно за секунду. Если постов достаточно - браузер (платные часы Browser Run) не запускаем,
   // а посетитель получает ответ быстрее. Иначе - обычный путь через аккаунты, как раньше.
-  const httpFirst = opts.browserOnly ? { data: null } as { data: null; pub?: PublicProfileResult } : await tryHttpFirst(env, username, amount);
+  const httpFirst = opts.browserOnly ? { data: null } as { data: null; pub?: PublicProfileResult } : await tryHttpFirst(env, username, amount, opts.webFirstScreen && amount === 20 ? webHttpFirstMinimum(env.WEB_HTTP_FIRST_MIN_POSTS) : HTTP_FIRST_MIN_POSTS);
   if (httpFirst.data) return { data: httpFirst.data, status: "ok", account: "public-http" };
   if (httpFirst.pub) state.httpCheck = httpFirst.pub;
 
@@ -1971,7 +1993,7 @@ async function collectComments(page: Page, target = 20, mainCode?: string | null
   return result.slice(0, target);
 }
 
-export async function fetchComments(env: Env, username: string, index: number, amount = 20): Promise<{ data: Comment[] | null; status: ThreadsStatus; account?: string; error?: string }> {
+export async function fetchComments(env: Env, username: string, index: number, amount = 20, purpose: "comments" | "bot_comments" = "comments"): Promise<{ data: Comment[] | null; status: ThreadsStatus; account?: string; error?: string }> {
   const tried: string[] = [];
   const state = await newVerdictState(env);
   while (true) {
@@ -1983,7 +2005,7 @@ export async function fetchComments(env: Env, username: string, index: number, a
     tried.push(account.name);
     let opened: Opened | undefined;
     try {
-      opened = await openBrowser(env, account, "comments");
+      opened = await openBrowser(env, account, purpose);
       const verdict = await checkProfile(opened.page, env, username);
       const outcome = await resolveVerdict(env, account, username, verdict, state);
       // Комментарии доступны только через браузер: HTTP-фолбэк их не отдаёт,
@@ -2057,7 +2079,7 @@ export type CommentsResult = {
  * expected - число ответов по счётчику поста (true = «есть, число неизвестно»).
  * Если собрано пусто или заметно меньше счётчика, пробуем второй аккаунт и отдаём лучший результат.
  */
-export async function fetchCommentsByCode(env: Env, username: string, code: string, amount = 30, expected: number | boolean = 0, purpose: "comments" | "diagnostics" = "comments"): Promise<CommentsResult> {
+export async function fetchCommentsByCode(env: Env, username: string, code: string, amount = 30, expected: number | boolean = 0, purpose: "comments" | "bot_comments" | "diagnostics" = "comments"): Promise<CommentsResult> {
   const cleanUser = username.toLowerCase().replace(/^@/, "");
   const expectedList = typeof expected === "number" ? Math.max(0, Math.floor(expected) || 0) : expected ? 1 : 0;
   /** Уточняется по странице поста (pr101): счётчик самого поста, а не число из ленты */

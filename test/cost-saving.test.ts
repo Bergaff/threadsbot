@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { _resetHttpFirstHealth, fetchProfileWithPosts, httpFirstEnabled, httpFirstEnough } from "../src/threads";
+import { _resetHttpFirstHealth, fetchProfileWithPosts, httpFirstEnabled, httpFirstEnough, webHttpFirstMinimum } from "../src/threads";
 import { cacheTtlMinutes, LIMITS } from "../src/config";
 
 /** Публичная страница профиля: метаданные + встроенный JSON ленты (как отдаёт Threads краулерам) */
@@ -33,6 +33,27 @@ describe("pr105: профиль сначала без браузера", () => {
     expect(httpFirstEnough(20, 40)).toBe(false);
     expect(httpFirstEnabled({})).toBe(true);
     expect(httpFirstEnabled({ HTTP_FIRST: "0" })).toBe(false);
+  });
+
+  it("порог 5 применяется только к первому экрану сайта и не отмечает конец ленты", async () => {
+    expect(webHttpFirstMinimum(undefined)).toBe(10);
+    expect(webHttpFirstMinimum("4")).toBe(10);
+    expect(webHttpFirstMinimum("5")).toBe(5);
+    for (const count of [0, 4, 5, 9, 10, 20]) {
+      expect(httpFirstEnough(count, 20, webHttpFirstMinimum("5"))).toBe(count >= 5);
+      expect(httpFirstEnough(count, 20)).toBe(count >= 10);
+    }
+    expect(httpFirstEnough(20, 40, 5)).toBe(false);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(profileHtml("zuck", 5, {end:true}), {status:200})));
+    const expEnv = env({ WEB_HTTP_FIRST_MIN_POSTS:"5" });
+    const web = await fetchProfileWithPosts(expEnv, "zuck", 20, {webFirstScreen:true});
+    expect(web.data).toMatchObject({source:"http"});
+    expect(web.data?.posts).toHaveLength(5);
+    expect(web.data?.endReached).toBeUndefined();
+    const bot = await fetchProfileWithPosts(expEnv, "zuck", 20, {browserPurpose:"bot_posts"});
+    expect(bot.data?.partial).toBe(true);
+    const tracking = await fetchProfileWithPosts(expEnv, "zuck", 20, {browserPurpose:"tracking"});
+    expect(tracking.data?.partial).toBe(true);
   });
 
   it("публичная страница дала ленту - браузер не запускается, посты только автора, с картинками", async () => {

@@ -1,4 +1,4 @@
-import { formatBrowserBreakdown } from "./browserMetrics";
+import { formatBrowserBreakdown, formatBrowserLifecycle } from "./browserMetrics";
 import { DIAG_USERNAME, parseHistory, parseReport, runDiagnostics, sendDiagToAdmins, type DiagHistoryItem, type DiagReport } from "./diagnostics";
 import { adminPassword, type Env } from "./config";
 import { Database, type SiteTruth } from "./db";
@@ -1401,7 +1401,7 @@ function renderTruthSections(env: Env, t: SiteTruth, analytics: any, retention: 
 }
 
 async function renderDashboardPage(env: Env, db: Database, statsFlash = ""): Promise<Response> {
-  const [counts, stats, system, analytics, retention, truth, statsAccess, diagRaw, diagHistRaw, rollyRows, indexNowRaw, maintenance, browserBreakdown] = await Promise.all([
+  const [counts, stats, system, analytics, retention, truth, statsAccess, diagRaw, diagHistRaw, rollyRows, indexNowRaw, maintenance, browserBreakdown, browserLifecycle] = await Promise.all([
     db.accountCounts(),
     db.accountStats() as Promise<any[]>,
     db.systemStats(),
@@ -1415,6 +1415,7 @@ async function renderDashboardPage(env: Env, db: Database, statsFlash = ""): Pro
     db.state(0, "indexnow_last").catch(() => null),
     getMaintenance(env, { fresh: true }).catch(() => null),
     db.browserBreakdown24h().catch(() => null),
+    env.BROWSER_LIFECYCLE_METRICS === "1" ? db.browserLifecycle().catch(() => null) : Promise.resolve(null),
   ]);
   const workingAccounts24h = Object.values(truth.accounts).filter(a => a.ok > 0).length;
 
@@ -1578,6 +1579,7 @@ async function renderDashboardPage(env: Env, db: Database, statsFlash = ""): Pro
           <div style="font-size:0.72rem;color:#888;margin-top:4px;">запусков: ${system.browserLaunches24h}, отказов Cloudflare (429): ${system.browser42924h}</div>
           <div style="font-size:0.72rem;color:#888;margin-top:4px;">${esc(formatBrowserBreakdown(browserBreakdown))}</div>
           <div style="font-size:0.72rem;color:#888;margin-top:4px;">Разбивка только для сессий, завершённых после обновления; прежнее время в неё не входит. Служебная оценка, не счёт Cloudflare.</div>
+          <div style="font-size:0.72rem;color:#888;margin-top:8px;white-space:pre-line;">${esc(env.BROWSER_LIFECYCLE_METRICS === "1" ? formatBrowserLifecycle(browserLifecycle, env.VERSION || "unknown") : "Диагностика жизненного цикла выключена") }</div>
         </div>
         <div class="stat-item">
           <div class="stat-label">Подписки</div>
