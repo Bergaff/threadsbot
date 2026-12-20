@@ -136,6 +136,7 @@ describe("Admin dashboard inline JavaScript", () => {
   it("renders a dashboard with a valid session token", async () => {
     const html = await renderDashboard();
     expect(html).toContain("Threads Viewer - Админ панель");
+    expect(html).toContain('href="/admin/store">Продажи');
     expect(html).toContain("acc_test");
   });
 

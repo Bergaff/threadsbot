@@ -1,3 +1,4 @@
+import { isProfileContent } from "./profileContent";
 import { CommentDeadlineError, beforeCommentDeadline, commentDeadlineMs } from "./commentDeadline";
 import { waitForCommentTarget } from "./commentWait";
 import { postCodeFromUrl } from "./postCode";
@@ -611,6 +612,9 @@ async function collectPosts(page: Page, target = 20, expectedUsername?: string, 
       const containers = document.querySelectorAll('div[data-pressable-container="true"],article,div[role="article"]');
       for (let cIdx = 0; cIdx < containers.length; cIdx++) {
         const container = containers[cIdx];
+        // Ignore modal controls before expanding to ancestor nodes with feed buttons.
+        if (container.closest('[role="dialog"],[aria-modal="true"],dialog') &&
+            !container.querySelector('a[href*="/post/"],time')) continue;
 
         // Находим родительскую карточку поста, чтобы захватить кнопки действий (лайки, ответы)
         let root: HTMLElement = container as HTMLElement;
@@ -842,6 +846,7 @@ async function collectPosts(page: Page, target = 20, expectedUsername?: string, 
         continue;
       }
       const value = { ...post, text: cleanPostText(post.text) };
+      if (!isProfileContent(value)) continue;
       if (value.text.length < 3 && !value.has_image && !value.has_video) continue;
       const key = value.text.slice(0, 120) + (value.has_image ? "_img" : "") + (value.has_video ? "_vid" : "");
       if (!seen.has(key)) { seen.add(key); all.push(value); added++; }
@@ -1331,7 +1336,7 @@ function looksLikePost(node: any): boolean {
 export function normalizePost(node: any, ownerUsername: string): Post | null {
   if (!looksLikePost(node)) return null;
   const text = String(node.text || node.text_post_app_info?.headline || node.caption || "").trim();
-  if (!text) return null;
+  if (!text || !isProfileContent({text, date: node.taken_at ? String(node.taken_at) : undefined, postUrl: node.code ? "/post/" + node.code : undefined})) return null;
   const code = String(node.code || node.shortcode || node.id || node.pk || "").trim();
   const author = String(node.user?.username || node.owner?.username || node.username || ownerUsername);
   // ВАЖНО: без явных типов здесь срабатывал приоритет операторов -

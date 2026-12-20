@@ -196,7 +196,7 @@ export async function handleAdminRoute(request: Request, env: Env): Promise<Resp
     return renderLoginPage(false);
   }
 
-  if(env.STORE_ENABLED==="1" && path==="/admin/store")return storeAdmin(request,env);
+  if(path==="/admin/store" || path==="/admin/store/")return storeAdmin(request,env);
   // Admin API Action: Add Account JSON
   if (path === "/admin/api/account/add" && request.method === "POST") {
     try {
@@ -557,7 +557,9 @@ const ADMIN_STYLES = `
   .admin-header {
     background: #111111;
     border-bottom: 1px solid #2d2d2d;
-    height: 52px;
+    min-height: 52px;
+    flex-wrap: wrap;
+    gap: 8px;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -1540,10 +1542,10 @@ async function renderDashboardPage(env: Env, db: Database, statsFlash = ""): Pro
 <body>
   <header class="admin-header">
     <div class="admin-header-title">Threads Viewer - Админ панель</div>
-    <div style="display:flex;gap:8px;align-items:center;">
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      <a class="btn-admin" href="/admin/store">Продажи</a>
       <button type="button" class="btn-admin" onclick="toggleTheme()" id="themeToggleBtn">Тема: Светлая</button>
       <a href="/" target="_blank" style="font-size:0.82rem;color:#888;">Открыть сайт</a>
-      ${env.STORE_ENABLED==="1"?'<a class="btn-admin" href="/admin/store">Продажи</a>':""}
       <a href="/admin/logout" class="btn-admin" style="font-size:0.78rem;">Выйти</a>
     </div>
   </header>

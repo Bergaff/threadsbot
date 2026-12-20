@@ -15,6 +15,10 @@ function edgeCacheKey(request: Request, url: URL): Request {
     if (/^utm_/i.test(p) || p === "yclid" || p === "fbclid" || p === "gclid") key.searchParams.delete(p);
   }
   if (m && !key.searchParams.has("lang")) key.searchParams.set("__lang", m[1].toLowerCase());
+  // Retire profile HTML and API copies containing old consent cards.
+  if (/^\/(?:@|profile\/|user\/|u\/|api\/profile\/)/.test(url.pathname) || url.pathname.includes("/post/")) {
+    key.searchParams.set("__profileVersion", "132");
+  }
   return new Request(key.toString(), { method: "GET" });
 }
 

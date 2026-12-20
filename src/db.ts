@@ -1,3 +1,4 @@
+import { cleanCachedProfile } from "./profileContent";
 import type { RequestSummary } from "./experimentMetrics";
 import type { LifecycleRow } from "./browserMetrics";
 import { LIMITS, cacheTtlMinutes, type Env, excludedIds } from "./config";
@@ -202,7 +203,7 @@ export class Database {
         // Отрицательный кеш (не найден) живет максимум 2 минуты (120 секунд), чтобы не блокировать профили при временных сбоях
         if (age >= 120_000) return null;
       }
-      return parsed as T;
+      return (mode === "web_profile" ? cleanCachedProfile(parsed) : parsed) as T;
     } catch {
       return null;
     }
@@ -220,14 +221,14 @@ export class Database {
     try {
       const parsed = JSON.parse(row.data) as any;
       if (!parsed || parsed.notFound || parsed.status === "user_not_found") return null;
-      return { data: parsed as T, ageMs, cachedAt: row.cached_at };
+      return { data: (mode === "web_profile" ? cleanCachedProfile(parsed) : parsed) as T, ageMs, cachedAt: row.cached_at };
     } catch {
       return null;
     }
   }
   setCache(username:string, mode:string, data:unknown, page=0) {
     if (!this.db?.prepare) return Promise.resolve() as any;
-    return this.db.prepare("INSERT INTO cache VALUES(?,?,?,?,?) ON CONFLICT(username,mode,page) DO UPDATE SET data=excluded.data,cached_at=excluded.cached_at").bind(username,mode,page,JSON.stringify(data),now()).run();
+    return this.db.prepare("INSERT INTO cache VALUES(?,?,?,?,?) ON CONFLICT(username,mode,page) DO UPDATE SET data=excluded.data,cached_at=excluded.cached_at").bind(username,mode,page,JSON.stringify(mode === "web_profile" ? cleanCachedProfile(data) : data),now()).run();
   }
   /** Новая запись не может перезаписать более свежий результат или подтверждённое закрытие доступа. */
   async setCommentCache(key: string, data: {kind: string; invalidStatus?: string}, startedAt: string, preserveCompleteMs: number) {

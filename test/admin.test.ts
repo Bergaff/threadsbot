@@ -338,3 +338,14 @@ describe("Admin Route & Authentication", () => {
     }
   });
 });
+it("shows a read-only sales catalog to admins before store activation",async()=>{
+  const env=makeStatefulEnv();
+  const url="https://site.com/admin/store";
+  const guest=await handleAdminRoute(new Request(url),env);
+  expect(await guest.text()).not.toContain("Магазин выключен");
+  const headers={cookie:"admin_session="+await loginAndGetToken(env)};
+  const page=await handleAdminRoute(new Request(url,{headers}),env);
+  expect(page.status).toBe(200);
+  expect(await page.text()).toContain("Магазин выключен");
+  expect((await handleAdminRoute(new Request(url,{headers,method:"POST"}),env)).status).toBe(403);
+});

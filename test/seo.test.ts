@@ -76,7 +76,8 @@ describe("profile page for search engines", () => {
     const { res, html } = await get("/@durov", { "user-agent": GOOGLEBOT }, env);
     expect(res.status).toBe(200);
     expect(html).toContain("Saved post about Telegram privacy");
-    expect(html).toContain('id="staleNote"');
+    expect(html).not.toContain('id="staleNote"');
+    expect(html).not.toMatch(/Saved copy|Сохранённая копия/i);
     expect(html).toContain("var isStale = true;");
     expect(robots(html)).toBeUndefined();
   });
@@ -159,5 +160,30 @@ describe("pr102: токен подписчика (?auth=) не остаётся 
     expect(res.status).toBe(302);
     expect(res.headers.get("location")).toBe("/");
     expect(res.headers.get("set-cookie")).toBeNull();
+  });
+});
+describe("zuck consent-panel regression", () => {
+  const labels = ["How we use these cookies", "If you allow these cookies", "If you don’t allow these cookies", "If you don't allow these cookies", "Controls in your Instagram account"];
+  const data = {
+    profile: { username:"zuck",displayName:"Zuck",bio:"",followers:"",avatar:"",verified:true },
+    posts: ["500M monthly actives on Threads", ...labels, "I wrote about cookies today"].map(text => ({text,has_image:false,has_video:false})),
+  };
+  it("removes old control labels from cached pages and APIs while keeping real posts", async () => {
+    const {env}=makeEnv({"zuck|web_profile":{data,ageMs:1000}});
+    for (const path of ["/@zuck","/api/profile/zuck","/api/profile/zuck?more=1&have=1"]) {
+      const {html}=await get(path,{},env);
+      expect(html).toContain("500M monthly actives");
+      expect(html).toContain("I wrote about cookies today");
+      for(const label of labels)expect(html).not.toContain(label);
+    }
+  });
+  it("keeps background refresh without showing a stale banner in either language", async () => {
+    const {env}=makeEnv({"zuck|web_profile":{data,ageMs:86400000}});
+    for(const lang of ["en","ru"]){
+      const {html}=await get("/@zuck?lang="+lang,{},env);
+      expect(html).toContain("500M monthly actives");
+      expect(html).toContain("var isStale = true;");
+      expect(html).not.toMatch(/Saved copy|Сохранённая копия|staleNote|How we use these cookies/i);
+    }
   });
 });

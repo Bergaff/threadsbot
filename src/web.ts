@@ -1,3 +1,4 @@
+import { isProfileContent } from "./profileContent";
 import {storePanel} from "./storeUi";
 import { hasReplies, parseCount, postCodeOf } from "./postCode";
 import type { Env } from "./config";
@@ -2448,6 +2449,7 @@ export function renderProfilePage(
   };
   const rawPosts = initialData?.posts || [];
   const posts = rawPosts.filter((p) => {
+    if (!isProfileContent(p)) return false;
     if (!p.author) return true;
     return p.author.toLowerCase() === cleanUser;
   });
@@ -2457,7 +2459,6 @@ export function renderProfilePage(
   const isPartial = Boolean((initialData as any)?.partial);
   // Сохранённая копия (старше 15 мин): показываем сразу, а в браузере тихо запрашиваем свежую
   const isStale = hasData && Boolean((initialData as any)?.stale);
-  const staleAt = isStale ? String((initialData as any)?.staleAt || "") : "";
   const emptyFeedNote = posts.length === 0 && isPartial
     ? (lang === 'en'
       ? 'Profile data loaded from the public Threads page. Posts are temporarily unavailable because the scraper accounts need a session refresh.'
@@ -2718,7 +2719,6 @@ export function renderProfilePage(
 
     ${renderSponsorSlot(env, lang, isPremium, country)}
 
-    ${isStale ? `<div id="staleNote" class="muted" style="font-size:0.8rem;color:#888;margin:4px 0 10px;">${lang === 'en' ? 'Saved copy' : 'Сохранённая копия'}${staleAt ? ` ${lang === 'en' ? 'from' : 'от'} ${esc(staleAt.slice(0, 16).replace('T', ' '))} UTC` : ''}. ${lang === 'en' ? 'Refreshing from Threads...' : 'Обновляем из Threads...'}</div>` : ''}
     <section class="feed" id="postsFeed">
       ${postsHtml}
     </section>
@@ -3307,13 +3307,6 @@ export function renderProfilePage(
       else feed.innerHTML = html;
     }
 
-    function staleDone(ok) {
-      var n = document.getElementById('staleNote');
-      if (!n) return;
-      if (ok) n.parentNode.removeChild(n);
-      else n.innerText = currentLang === 'en' ? 'Saved copy. Could not refresh from Threads right now.' : 'Сохранённая копия. Сейчас не удалось обновить из Threads.';
-    }
-
     if (!isLoaded || isStale) {
       var stepIdx = 0;
       var stepsRu = [
@@ -3341,8 +3334,7 @@ export function renderProfilePage(
         .then(function(res) { return res.json(); })
         .then(function(res) {
           clearInterval(stepInterval);
-          if (isStale && !(res.ok && ((res.posts && res.posts.length) || res.profile))) { staleDone(false); return; }
-          if (isStale) staleDone(true);
+          if (isStale && !(res.ok && ((res.posts && res.posts.length) || res.profile))) return;
           if (res.ok && (res.posts || res.profile)) {
             var box = document.getElementById('loadingBox');
             if (box) box.style.display = 'none';
@@ -3412,7 +3404,7 @@ export function renderProfilePage(
         })
         .catch(function() {
           clearInterval(stepInterval);
-          if (isStale) { staleDone(false); return; }
+          if (isStale) return;
           var box = document.getElementById('loadingBox');
           var title = document.getElementById('loadingStatusTitle');
           var txt = document.getElementById('loadingStatusText');

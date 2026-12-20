@@ -29,6 +29,44 @@ function table(rows: Record<string, unknown>[]) {
 }
 // Called after verifyAdmin only.
 export async function storeAdmin(req: Request, env: Env) {
+  if (env.STORE_ENABLED !== "1") {
+    // An admin can inspect the catalog even before the commerce migrations.
+    if (req.method !== "GET") return new Response(null, { status: 403 });
+    const names = {
+      history: "История автора",
+      day: "Доступ на сутки",
+      export: "Экспорт CSV и HTML",
+      watch: "Уведомления в Telegram",
+      premium: "Premium",
+    };
+    return new Response(
+      `<!doctype html><html lang="ru"><meta charset="utf-8">
+      <meta name="viewport" content="width=device-width, initial-scale=1"><title>Продажи</title>
+      <style>body{color-scheme:light dark;background:Canvas;color:CanvasText;font:16px/1.5 system-ui;max-width:640px;margin:auto;padding:20px}
+      li{display:flex;justify-content:space-between;gap:12px;padding:12px 0;border-bottom:1px solid #8885}ul{padding:0}b{white-space:nowrap}code{overflow-wrap:anywhere}</style>
+      <a href="/admin">← Админка</a><h1>Продажи</h1><h2>Магазин выключен</h2>
+      <p>Покупатели не видят новые предложения. Здесь показаны цены из каталога.</p>
+      <ul>${Object.values(catalog)
+        .map(
+          (p) =>
+            "<li>" +
+            names[p.product] +
+            "<b>" +
+            p.amountMinor / 100 +
+            " ₽</b></li>",
+        )
+        .join("")}</ul>
+      <p>Для отчётов и управления подготовьте миграции D1 до 0007 включительно и расписание магазина. Затем задайте <code>STORE_ENABLED=1</code>. Список товаров для продажи задаётся отдельно через <code>STORE_PRODUCTS</code>.</p></html>`,
+      {
+        headers: {
+          "content-type": "text/html;charset=utf-8",
+          "cache-control": "private,no-store",
+          "content-security-policy":
+            "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+        },
+      },
+    );
+  }
   if (req.method === "POST") {
     if (req.headers.get("origin") !== new URL(req.url).origin)
       return new Response(null, { status: 403 });
