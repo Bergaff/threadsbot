@@ -239,6 +239,19 @@ export class Database {
         CASE WHEN json_valid(cache.data) THEN COALESCE(json_extract(cache.data,'$.kind'),'') <> 'complete' ELSE 1 END
       ))`).bind(key, JSON.stringify(data), now(), data.kind, startedAt, data.kind, oldCompleteCutoff).run();
   }
+  /** Старые индексные копии автора не позволяют надёжно сопоставить изменившийся порядок. */
+  async invalidateAuthorCommentCopies(username:string, authorToken:string) {
+    if (!this.db?.prepare) return;
+    const prefix = `${username}_cmt_`;
+    const shortPrefix = `${authorToken}:`;
+    await this.db.batch([
+      this.db.prepare(`DELETE FROM cache WHERE mode='comments' AND substr(username,1,?)=?
+        AND substr(username,?+1)<>'' AND substr(username,?+1) NOT GLOB '*[^0-9]*'`)
+        .bind(prefix.length,prefix,prefix.length,prefix.length),
+      this.db.prepare("DELETE FROM cache WHERE mode='comments_bot_short' AND substr(username,1,?)=?")
+        .bind(shortPrefix.length,shortPrefix),
+    ]);
+  }
   deleteCache(username:string, mode:string, page=0) {
     if (!this.db?.prepare) return Promise.resolve() as any;
     return this.db.prepare("DELETE FROM cache WHERE username=? AND mode=? AND page=?").bind(username,mode,page).run();

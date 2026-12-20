@@ -51,3 +51,10 @@ export async function commentRefreshScope(username: string, code: string): Promi
   const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${username}/${code}`));
   return "comment-refresh:" + Array.from(new Uint8Array(bytes), n => n.toString(16).padStart(2,"0")).join("");
 }
+
+/** Короткий необратимый ключ помещается в Telegram callback_data (макс. 64 байта). */
+export async function commentToken(namespace: "post" | "author", username: string, code = ""): Promise<string> {
+  const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([namespace,username.toLowerCase(),code]))));
+  let raw=""; for (const n of bytes) raw+=String.fromCharCode(n);
+  return btoa(raw).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
+}

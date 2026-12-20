@@ -65,6 +65,8 @@ export interface Env {
   COMMENTS_REFRESH_COOLDOWN_SECONDS?: string;
   /** Раннее окончание ожидания только после достижения числа ожидаемых ответов. */
   COMMENTS_WAIT_READY?: string;
+  /** Максимальный экспериментальный бюджет сбора комментариев в секундах: 1..120; отсутствие выключает. */
+  COMMENTS_DEADLINE_SECONDS?: string;
   COMMENTS_TTL_COMPLETE_SECONDS?: string;
   COMMENTS_TTL_PARTIAL_SECONDS?: string;
   COMMENTS_TTL_EXPECTED_EMPTY_SECONDS?: string;

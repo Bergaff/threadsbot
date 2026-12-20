@@ -1,5 +1,5 @@
 import { makeRequestMetric, writeRequestMetric, markJoined, markHttpFirst, markCommentRepeat } from "./experimentMetrics";
-import { classifyCommentCache, commentCacheUsable, commentCacheBody, commentCacheTtl, commentRefreshScope, type CommentCacheEntry } from "./commentCache";
+import { classifyCommentCache, commentCacheUsable, commentCacheBody, commentCacheTtl, commentRefreshScope, commentToken, type CommentCacheEntry } from "./commentCache";
 import { CommentFlights, commentFlightKey } from "./commentFlights";
 import { diagDue, lastCronAt, parseHistory, runDiagnostics, sendDiagToAdmins } from "./diagnostics";
 import { isPostCode } from "./postCode";
@@ -1314,7 +1314,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       }
       const cacheKey = postCode ? `${username}_cmtc_${postCode}` : `${username}_cmt_${postIndex}`;
       // Два компонента кодируются отдельно: ник и код могут содержать подчёркивания.
-      const cacheV2Key = JSON.stringify([username, postCode]);
+      const cacheV2Key = cacheV2 && postCode ? await commentToken("post",username,postCode) : "";
       if (!refresh && cacheV2 && postCode) {
         const saved = await db.cacheStale<CommentCacheEntry>(cacheV2Key, "comments_v2", 3 * 60 * 60_000).catch(() => null);
         if (saved && commentCacheUsable(saved.data, saved.ageMs, expectedReplies, env)) {
@@ -1428,6 +1428,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
             await db.setCommentCache(cacheV2Key, {kind:"invalid", invalidStatus:fetched.status}, commentFetchStartedAt, 0)
               .catch(() => db.deleteCache(cacheV2Key, "comments_v2").catch(() => {}));
             await db.deleteCache(cacheKey, "comments").catch(() => {});
+            const authorToken = await commentToken("author", username);
+            await db.invalidateAuthorCommentCopies(username,authorToken).catch(() => {});
           }
           if (fetched.status === "ok" && fetched.data) {
             const entry = classifyCommentCache(fetched);

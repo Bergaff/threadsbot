@@ -1,3 +1,4 @@
+import { CommentDeadlineError, beforeCommentDeadline, commentDeadlineMs } from "./commentDeadline";
 import { waitForCommentTarget } from "./commentWait";
 import { postCodeFromUrl } from "./postCode";
 import type { BrowserContext, Page } from "@cloudflare/playwright";
@@ -195,9 +196,11 @@ function isBrowserRateLimit(error: unknown) {
   return value.includes("429") || /rate limit|too many requests|no browser available|unable to create new browser|reading 'accept'/i.test(value);
 }
 
-async function openBrowser(env: Env, account: Account, purpose: BrowserPurpose): Promise<Opened> {
+async function openBrowser(env: Env, account: Account, purpose: BrowserPurpose, signal?: AbortSignal): Promise<Opened> {
   for (let attempt = 0; attempt < 2; attempt++) {
+    if (signal?.aborted) throw new CommentDeadlineError();
     await waitForBrowserSlot(env);
+    if (signal?.aborted) throw new CommentDeadlineError();
     await logBrowser(env, "browser_launch");
     let browser: any;
     let startedAt = 0;
@@ -205,6 +208,7 @@ async function openBrowser(env: Env, account: Account, purpose: BrowserPurpose):
       const { launch } = await import("@cloudflare/playwright");
       browser = await launch(env.BROWSER);
       startedAt = Date.now();
+      if (signal?.aborted) throw new CommentDeadlineError();
       const fp = fingerprintFor(account.name);
       const context = await browser.newContext({
         userAgent: fp.userAgent,
@@ -212,8 +216,11 @@ async function openBrowser(env: Env, account: Account, purpose: BrowserPurpose):
         locale: fp.locale,
         timezoneId: fp.timezoneId,
       });
+      if (signal?.aborted) throw new CommentDeadlineError();
       await addAccountCookies(context, account.cookies);
+      if (signal?.aborted) throw new CommentDeadlineError();
       const page = await context.newPage();
+      if (signal?.aborted) throw new CommentDeadlineError();
       return { browser, context, page, startedAt, purpose, launchAttempt: attempt + 1 };
     } catch (error) {
       let closeResult = browser ? "ok" : "not_opened";
@@ -2094,6 +2101,8 @@ export type CommentsResult = {
  */
 export async function fetchCommentsByCode(env: Env, username: string, code: string, amount = 30, expected: number | boolean = 0, purpose: "comments" | "bot_comments" | "diagnostics" = "comments", strictAccess = false): Promise<CommentsResult> {
   const cleanUser = username.toLowerCase().replace(/^@/, "");
+  const budget = purpose === "diagnostics" ? 0 : commentDeadlineMs(env.COMMENTS_DEADLINE_SECONDS);
+  const deadline = budget ? Date.now() + budget : 0;
   const expectedList = typeof expected === "number" ? Math.max(0, Math.floor(expected) || 0) : expected ? 1 : 0;
   /** Уточняется по странице поста (pr101): счётчик самого поста, а не число из ленты */
   let expectedN = expectedList;
@@ -2116,7 +2125,9 @@ export async function fetchCommentsByCode(env: Env, username: string, code: stri
     };
   };
   while (true) {
-    const account = await chooseAccount(env, tried);
+    let account: Account | null;
+    try { account = await beforeCommentDeadline(chooseAccount(env, tried), deadline); }
+    catch (e) { if (!(e instanceof CommentDeadlineError)) throw e; return best?.data.length ? {...finishBest(" || deadline"),partial:true} : {data:null,status:"service_error",error:"Время сбора истекло"}; }
     if (!account) {
       if (emptyDiags.length) return finishBest();
       return tried.length
@@ -2125,20 +2136,22 @@ export async function fetchCommentsByCode(env: Env, username: string, code: stri
     }
     tried.push(account.name);
     let opened: Opened | undefined;
+    let observed: Comment[] = [];
+    const abort = new AbortController();
     try {
-      opened = await openBrowser(env, account, purpose);
+      opened = await beforeCommentDeadline(openBrowser(env, account, purpose, abort.signal), deadline, () => abort.abort(), late => { void closeBrowser(env, late); });
       const phase: CommentPhase | undefined = env.BROWSER_LIFECYCLE_METRICS === "1" ? (opened.commentPhase = {accountAttempt: tried.length}) : undefined;
       let phaseStart = Date.now();
       const rc = attachReplyCollector(opened.page, code, cleanUser);
       const url = `${BASE(env)}/@${cleanUser}/post/${code}`;
-      const resp = await opened.page.goto(url, { waitUntil: "domcontentloaded", timeout: 30_000 });
+      const resp = await beforeCommentDeadline(opened.page.goto(url, { waitUntil: "domcontentloaded", timeout: 30_000 }), deadline);
       if (phase) phase.gotoMs = Date.now() - phaseStart;
       const http = resp?.status?.() || 0;
       if (http === 404) return { data: null, status: "post_not_found", account: account.name, error: "Threads ответил 404 на страницу поста" };
       phaseStart = Date.now();
-      await opened.page.waitForSelector('div[data-pressable-container="true"]', { timeout: 15_000 }).catch(() => {});
+      await beforeCommentDeadline(opened.page.waitForSelector('div[data-pressable-container="true"]', { timeout: 15_000 }).catch(() => {}), deadline);
       if (phase) phase.selectorMs = Date.now() - phaseStart;
-      const snap = await opened.page.evaluate(() => ({
+      const snap = await beforeCommentDeadline(opened.page.evaluate(() => ({
         body: document.body ? document.body.innerText : "",
         title: document.title || "",
         n: document.querySelectorAll('div[data-pressable-container="true"]').length,
@@ -2147,7 +2160,7 @@ export async function fetchCommentsByCode(env: Env, username: string, code: stri
           '[aria-label="Your profile"],[aria-label="Ваш профиль"],[aria-label="Notifications"],[aria-label="Уведомления"],' +
           '[aria-label="Create post"],[aria-label="Новый пост"],[aria-label="Search"],[aria-label="Поиск"],a[href="/settings"]'
         )),
-      })) as { body: string; title: string; n: number; loginLink: boolean; authed: boolean };
+      })), deadline) as { body: string; title: string; n: number; loginLink: boolean; authed: boolean };
       if (strictAccess && /post not available|post unavailable|пост недоступен|публикация недоступна/i.test(snap.body)) {
         return { data:null, status:"post_not_found", account:account.name, error:"Страница поста недоступна" };
       }
@@ -2177,12 +2190,13 @@ export async function fetchCommentsByCode(env: Env, username: string, code: stri
         ? waitForCommentTarget(delay, () => ({count: rc.bestReplies.length, expected: rc.mainReplyCount}), amount, sleep)
         : sleep(delay);
       phaseStart = Date.now();
-      await waitReplies(2500);
-      await opened.page.evaluate(() => window.scrollBy(0, 800)).catch(() => {});
+      await beforeCommentDeadline(waitReplies(2500), deadline);
+      await beforeCommentDeadline(opened.page.evaluate(() => window.scrollBy(0, 800)).catch(() => {}), deadline);
       if (phase) phase.initialWaitMs = Date.now() - phaseStart;
       expectedN = expectedList;
       phaseStart = Date.now();
-      let { data, diag, pageText, expected: realExpected } = await collectCommentsFull(opened.page, rc, amount, code, expectedList);
+      let { data, diag, pageText, expected: realExpected } = await beforeCommentDeadline(collectCommentsFull(opened.page, rc, amount, code, expectedList), deadline);
+      observed = data;
       if (phase) phase.collectMs = Date.now() - phaseStart;
       expectedN = realExpected;
       const short = () => (!data.length && expectedN > 0) || isFewComments(data.length, expectedN, amount);
@@ -2190,30 +2204,31 @@ export async function fetchCommentsByCode(env: Env, username: string, code: stri
         // Ответы иногда догружаются позже самого поста или по мере прокрутки: ещё прокручиваем и ждём
         phaseStart = Date.now();
         for (let i = 0; i < (data.length ? 3 : 1); i++) {
-          await opened.page.evaluate(() => window.scrollTo(0, document.body.scrollHeight)).catch(() => {});
-          await waitReplies(i ? 2000 : 3000);
-          await opened.page.evaluate(() => window.scrollBy(0, -300)).catch(() => {});
-          await waitReplies(1200);
+          await beforeCommentDeadline(opened.page.evaluate(() => window.scrollTo(0, document.body.scrollHeight)).catch(() => {}), deadline);
+          await beforeCommentDeadline(waitReplies(i ? 2000 : 3000), deadline);
+          await beforeCommentDeadline(opened.page.evaluate(() => window.scrollBy(0, -300)).catch(() => {}), deadline);
+          await beforeCommentDeadline(waitReplies(1200), deadline);
           if (env.COMMENTS_WAIT_READY === "1" && rc.mainReplyCount !== null && rc.mainReplyCount > 0 && rc.bestReplies.length >= Math.min(rc.mainReplyCount, amount)) break;
         }
         if (phase) phase.retryWaitMs = Date.now() - phaseStart;
         phaseStart = Date.now();
         const beforeCount = data.length;
-        const again = await collectCommentsFull(opened.page, rc, amount, code, expectedList);
+        const again = await beforeCommentDeadline(collectCommentsFull(opened.page, rc, amount, code, expectedList), deadline);
         if (phase) phase.recollectMs = Date.now() - phaseStart;
         expectedN = again.expected;
         // DOM виртуализирован: снимки могут содержать разные ответы, даже если их размеры одинаковы.
         data = mergeCommentSnapshots(data, again.data, amount);
+        observed = data;
         if (phase) phase.added = Math.max(0, data.length - beforeCount);
         diag = (again.diag || diag) + `; после объединения двух снимков ${data.length}`;
         pageText = again.pageText || pageText;
       }
       let updated: string | null = null;
       try {
-        updated = keepSessionCookies(JSON.stringify(await opened.context.cookies()));
-      } catch {}
-      await markSuccess(env, account.name, data.length, updated || undefined);
-      await logSystem(env, data.length ? "info" : "warn", "scraper", `Комментарии @${cleanUser}/${code}: ${data.length} шт. через [${account.name}]${diag ? `. Диагностика: ${diag}` : ""}`);
+        updated = keepSessionCookies(JSON.stringify(await beforeCommentDeadline(opened.context.cookies(), deadline)));
+      } catch (e) { if (e instanceof CommentDeadlineError) throw e; }
+      await beforeCommentDeadline(markSuccess(env, account.name, data.length, updated || undefined), deadline);
+      await beforeCommentDeadline(logSystem(env, data.length ? "info" : "warn", "scraper", `Комментарии @${cleanUser}/${code}: ${data.length} шт. через [${account.name}]${diag ? `. Диагностика: ${diag}` : ""}`), deadline);
       if (short()) {
         if (phase) { phase.retryReason = "incomplete"; phase.willRetry = tried.length < 2; }
         if (diag) emptyDiags.push(`[${account.name}] ${diag}`);
@@ -2236,6 +2251,15 @@ export async function fetchCommentsByCode(env: Env, username: string, code: stri
       return { data, status: "ok", account: account.name, expected: expectedN, expectedConfirmed, confirmedZero,
         error: emptyDiags.length ? emptyDiags.join(" || ") : diag ? `[${account.name}] ${diag}` : undefined };
     } catch (error) {
+      if (error instanceof CommentDeadlineError) {
+        abort.abort();
+        if (opened?.commentPhase) opened.commentPhase.retryReason = "timeout";
+        // Не выдаём непросмотренный сетевой сырой снимок: сохраняем только уже завершённый сбор.
+        const current = observed;
+        const chosen = best && best.data.length > current.length ? best.data : current;
+        return chosen.length ? {data:chosen,status:"ok",partial:true,expected:expectedN,error:"Время сбора истекло; показан частичный результат"}
+          : {data:null,status:"service_error",error:"Время сбора истекло"};
+      }
       const errMsg = (error instanceof Error ? error.message : String(error)).slice(0, 300);
       await markTransientError(env, account.name, error);
       // Первый аккаунт честно открыл пост и собрал 0 - сбой повторной попытки не превращаем в ошибку
@@ -2248,7 +2272,8 @@ export async function fetchCommentsByCode(env: Env, username: string, code: stri
       }
       return { data: null, status: "service_error", account: account.name, error: errMsg };
     } finally {
-      await closeBrowser(env, opened);
+      if (deadline) await beforeCommentDeadline(closeBrowser(env, opened), Date.now()+2000).catch(() => {});
+      else await closeBrowser(env, opened);
     }
   }
 }
