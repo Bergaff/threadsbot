@@ -1,6 +1,6 @@
 import { COMMERCE_POLICY } from "./commerceCatalog";
 
-/** Внутренний строительный блок, пока НЕ подключён к API. Владелец, права и код поста должны быть проверены вызывающим кодом. */
+/** Атомарная квота для веб-API. Владелец, права и код поста должны быть проверены вызывающим кодом. */
 export type QuotaReservation = {kind:"reserved"} | {kind:"opened"} | {kind:"pending"} | {kind:"limit"; retryAt:number | null};
 const PENDING_MS=120_000;
 function assertInputs(owner:string,postId:string,token:string,now:number):void {

@@ -1,3 +1,4 @@
+import {storeAdmin} from "./storeAdmin";
 import { formatRequestSummary } from "./experimentMetrics";
 import { formatBrowserBreakdown, formatBrowserLifecycle } from "./browserMetrics";
 import { DIAG_USERNAME, parseHistory, parseReport, runDiagnostics, sendDiagToAdmins, type DiagHistoryItem, type DiagReport } from "./diagnostics";
@@ -195,6 +196,7 @@ export async function handleAdminRoute(request: Request, env: Env): Promise<Resp
     return renderLoginPage(false);
   }
 
+  if(env.STORE_ENABLED==="1" && path==="/admin/store")return storeAdmin(request,env);
   // Admin API Action: Add Account JSON
   if (path === "/admin/api/account/add" && request.method === "POST") {
     try {
@@ -439,8 +441,8 @@ export async function handleAdminRoute(request: Request, env: Env): Promise<Resp
       const expectedUrl = `https://${env.SITE_DOMAIN || url.host}/telegram/${env.WEBHOOK_SECRET}`;
       return Response.json({
         ok: true,
-        webhook: data.result,
-        expectedUrl,
+        webhook: {...data.result,url:data.result?.url?.split("/telegram/")[0]+"/telegram/…"},
+        expectedUrl:expectedUrl.split("/telegram/")[0]+"/telegram/…",
         matches: data.result?.url === expectedUrl,
       });
     } catch (err: any) {
@@ -466,7 +468,7 @@ export async function handleAdminRoute(request: Request, env: Env): Promise<Resp
         }),
       });
       const data = await tgRes.json<any>();
-      return Response.json({ ok: Boolean(data.ok), targetUrl, result: data });
+      return Response.json({ ok: Boolean(data.ok), targetUrl:targetUrl.split("/telegram/")[0]+"/telegram/…", result: data });
     } catch (err: any) {
       return Response.json({ ok: false, error: String(err?.message || err) }, { status: 500 });
     }
@@ -1541,6 +1543,7 @@ async function renderDashboardPage(env: Env, db: Database, statsFlash = ""): Pro
     <div style="display:flex;gap:8px;align-items:center;">
       <button type="button" class="btn-admin" onclick="toggleTheme()" id="themeToggleBtn">Тема: Светлая</button>
       <a href="/" target="_blank" style="font-size:0.82rem;color:#888;">Открыть сайт</a>
+      ${env.STORE_ENABLED==="1"?'<a class="btn-admin" href="/admin/store">Продажи</a>':""}
       <a href="/admin/logout" class="btn-admin" style="font-size:0.78rem;">Выйти</a>
     </div>
   </header>

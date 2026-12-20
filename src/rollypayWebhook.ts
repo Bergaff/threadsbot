@@ -7,6 +7,7 @@
  * - Пожертвование: запись + уведомление админам. Подписка (sub-...): выдаётся один раз при paid.
  * - Тестовые (sandbox) платежи выдают подписку только при ROLLYPAY_TEST=1.
  */
+import {settle} from "./store";
 import { adminIds, type Env } from "./config";
 import { Database } from "./db";
 import { Telegram } from "./telegram";
@@ -53,6 +54,7 @@ export async function handleRollyWebhook(request: Request, env: Env): Promise<Re
   const amount = Number(ev.amount || 0);
   const currency = String(ev.currency || "RUB").toUpperCase();
   const test = ev.test === true || request.headers.get("x-test-mode") === "true";
+  if(orderId.startsWith("shop_")) return settle(env,ev,test);
   const scope = `rp:${paymentId}`;
   const prev = await db.state(scope, "rollypay_payment").then((v) => (v ? (JSON.parse(v) as RollyRecord) : null)).catch(() => null);
   const nowIso = new Date().toISOString();

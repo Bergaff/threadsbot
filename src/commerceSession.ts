@@ -1,5 +1,5 @@
 import {COMMERCE_POLICY} from "./commerceCatalog";
-/** Сессионная модель для будущего эксперимента; маршруты и cookie пока не подключены. */
+/** Сессии покупок сайта. Маршруты в store.ts. */
 const enc=new TextEncoder();
 const TOKEN=/^[A-Za-z0-9_-]{43}$/;
 // Предлагаемый срок первой реализации, не срок купленного права и не продление оплаты.
@@ -66,7 +66,7 @@ export async function recoverCommerceSession(db:D1Database, code:string, now:num
   return {ownerId:first.owner_id,sessionToken,recoveryCode,expiresAt};
 }
 
-/** Для будущего HTTPS-обработчика; хранить токен в JS/localStorage нельзя. */
+/** Для HTTPS-обработчика; хранить токен в JS/localStorage нельзя. */
 export function commerceSessionCookie(token:string, maxAge=COMMERCE_SESSION_SECONDS):string {
   if(!TOKEN.test(token)||!Number.isSafeInteger(maxAge)||maxAge<0||maxAge>COMMERCE_SESSION_SECONDS)throw new RangeError("Invalid cookie");
   return `__Host-commerce=${token}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${maxAge}`;

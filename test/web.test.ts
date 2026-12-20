@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   detectLanguage,
   FALLBACK_JS,
@@ -508,9 +508,12 @@ describe("Web Viewer SSR & Routing", () => {
 
     it("accepts valid Instagram CDN hostnames", async () => {
       const req = new Request("https://worker.dev/api/img?url=https://scontent.cdninstagram.com/notfound.jpg");
-      const res = await handleImageProxy(req);
-      expect(res.status).not.toBe(403);
-      expect(res.status).not.toBe(400);
+      const upstream = vi.spyOn(globalThis,"fetch").mockResolvedValue(new Response(null,{status:404}));
+      try {
+        const res = await handleImageProxy(req);
+        expect(upstream).toHaveBeenCalledWith("https://scontent.cdninstagram.com/notfound.jpg",expect.anything());
+        expect(res.status).toBe(404);
+      } finally { upstream.mockRestore(); }
     });
   });
 

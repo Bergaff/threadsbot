@@ -1,4 +1,4 @@
-/** Новый экспериментальный каталог не связан со старыми PLANS и не включает продажи. */
+/** Экспериментальный каталог изолирован от старых PLANS. Доступность проверяет store.offers. */
 export const COMMERCE_POLICY_VERSION = "2026-12-20-v1" as const;
 export type CommerceProduct = "history" | "day" | "export" | "watch" | "premium";
 export type OfferChannel = "web" | "telegram";
@@ -34,7 +34,7 @@ export const COMMERCE_CATALOG: Readonly<Record<CommerceProduct, Readonly<Commerc
   premium: Object.freeze({product:"premium",amountMinor:14900,currency:"RUB",durationSeconds:30*DAY,maxPosts:100,authorBound:false,exportCount:5,watchSlots:5,commentsUnlimited:true,autoRenew:false}),
 });
 
-/** До интеграции и подтверждения касс ни один продукт нельзя включить конфигурацией. */
+/** Без параметров окружения продажи всегда закрыты. Для рабочих проверок использовать store.offers. */
 export function commerceSaleAvailable(_product: CommerceProduct, _channel: OfferChannel): boolean {
   return false;
 }

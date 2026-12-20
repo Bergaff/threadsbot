@@ -1,6 +1,6 @@
 import {COMMERCE_POLICY} from "./commerceCatalog";
 
-/** Низкоуровневый механизм: пока не подключён к Telegram или сайту и не активирует наблюдение. */
+/** Этот слой только связывает учётные записи. Активация мониторинга выполняется отдельно. */
 const encoder=new TextEncoder();
 const tokenPattern=/^watch_[A-Za-z0-9_-]{43}$/;
 const hash=async(value:string):Promise<string>=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",encoder.encode(value))),b=>b.toString(16).padStart(2,"0")).join("");

@@ -1,0 +1,125 @@
+import type { Env } from "./config";
+import type { TelegramUpdate, Telegram } from "./telegram";
+import {
+  COMMERCE_CATALOG as catalog,
+  type CommerceProduct,
+} from "./commerceCatalog";
+export function stars(env: Env) {
+  const prices: Partial<Record<CommerceProduct, number>> = {};
+  if (env.STORE_ENABLED !== "1" || !env.SITE_AUTH_SECRET || !env.STORE_STARS)
+    return prices;
+  try {
+    const values = JSON.parse(env.STORE_STARS);
+    for (const p of Object.keys(catalog) as CommerceProduct[]) {
+      const n = values[p];
+      if (
+        Number.isSafeInteger(n) &&
+        n > 0 &&
+        n <= 10000 &&
+        env.STORE_PRODUCTS?.split(",").includes(p)
+      )
+        prices[p] = n;
+    }
+  } catch {}
+  return prices;
+}
+export async function starUpdate(
+  env: Env,
+  update: TelegramUpdate,
+  tg: Telegram,
+) {
+  const pre = update.pre_checkout_query,
+    paid = update.message?.successful_payment,
+    refund = update.message?.refunded_payment;
+  const payment = pre || paid || refund;
+  const order = payment?.invoice_payload;
+  if (!payment || !order?.startsWith("xshop_")) return false;
+  const uid = pre?.from.id || update.message?.from?.id;
+  const db = env.DB,
+    now = new Date().toISOString();
+  const s = (q: string, ...args: unknown[]) => db.prepare(q).bind(...args);
+  const row = await s(
+    `SELECT o.*,l.telegram_user_id FROM commerce_orders o JOIN commerce_watch_links l ON l.owner_id=o.owner_id WHERE o.id=? AND o.currency='XTR'`,
+    order,
+  ).first<{
+    telegram_user_id: number;
+    product: CommerceProduct;
+    amount_minor: number;
+    status: string;
+    terms_json: string;
+    created_at: string;
+  }>();
+  const valid =
+    row &&
+    row.telegram_user_id === uid &&
+    payment.currency === "XTR" &&
+    row.amount_minor === payment.total_amount;
+  if (pre) {
+    const enabled =
+      valid &&
+      stars(env)[row.product] === row.amount_minor &&
+      !(await s(
+        "SELECT 1 FROM store_switch WHERE product=? AND stopped=1",
+        row.product,
+      ).first());
+    const allow =
+      enabled &&
+      row.status === "pending" &&
+      Date.now() - Date.parse(row.created_at) < 900000;
+    await tg.answerPreCheckoutQuery(pre.id, !!allow);
+    return true;
+  }
+  const charge = (paid || refund)?.telegram_payment_charge_id;
+  if (!valid || !charge || !uid) throw Error("Unmatched store payment");
+  if (refund) {
+    await db.batch([
+      s(
+        "UPDATE commerce_orders SET status='refunded',updated_at=? WHERE id=?",
+        now,
+        order,
+      ),
+      s(
+        "UPDATE commerce_entitlements SET revoked_at=? WHERE order_id=?",
+        now,
+        order,
+      ),
+    ]);
+    return true;
+  }
+  const result = await db.batch([
+    s(
+      "INSERT OR IGNORE INTO commerce_payment_charges VALUES('stars',?,?,?,'XTR',?)",
+      charge,
+      order,
+      row.amount_minor,
+      now,
+    ),
+    s(
+      "UPDATE commerce_orders SET status='paid',updated_at=? WHERE id=? AND status IN ('pending','cancelled') AND EXISTS(SELECT 1 FROM commerce_payment_charges WHERE provider='stars' AND charge_id=? AND order_id=?)",
+      now,
+      order,
+      charge,
+      order,
+    ),
+    s(
+      `INSERT OR IGNORE INTO commerce_entitlements SELECT id,id,owner_id,product,author_id,?,strftime('%Y-%m-%dT%H:%M:%fZ',?, '+'||json_extract(terms_json,'$.durationSeconds')||' seconds'),NULL FROM commerce_orders WHERE id=? AND status='paid' AND product NOT IN ('watch','export')`,
+      now,
+      now,
+      order,
+    ),
+    s(
+      "UPDATE commerce_orders SET status='fulfilled',updated_at=? WHERE id=? AND status='paid' AND EXISTS(SELECT 1 FROM commerce_entitlements WHERE id=?)",
+      now,
+      order,
+      order,
+    ),
+  ]);
+  if (result[1].meta.changes)
+    await tg.sendMessage(
+      uid,
+      JSON.parse(row.terms_json).lang === "ru"
+        ? "Оплата принята. Статус в «Мои покупки». Помощь /paysupport"
+        : "Payment received. Check My purchases. Help /paysupport",
+    );
+  return true;
+}

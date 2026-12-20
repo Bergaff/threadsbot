@@ -1,3 +1,4 @@
+import {storePanel} from "./storeUi";
 import { hasReplies, parseCount, postCodeOf } from "./postCode";
 import type { Env } from "./config";
 import { ADS_CONTACT_URL, RTB_CSS, rtbEnabled, rtbHead, rtbMainSlot, rtbRails } from "./rtb";
@@ -2695,6 +2696,7 @@ export function renderProfilePage(
         <span>${t.anon_label}</span>
       </div>
 
+      ${env.STORE_ENABLED==="1"?storePanel(cleanUser,lang):""}
       <div class="profile-actions">
         <a href="https://t.me/${esc(tgUser)}?start=sub_${esc(cleanUser)}" target="_blank" rel="noopener" class="btn-sharp btn-sharp-tg">
           ${t.sub_tg}
@@ -2702,7 +2704,7 @@ export function renderProfilePage(
         <button class="btn-sharp" id="favToggleBtn" onclick="toggleFavorite('${esc(cleanUser)}')">
           <span id="favBtnLabel">[+] ${t.favorite_add}</span>
         </button>
-        <a href="https://t.me/${esc(tgUser)}?start=track_${esc(cleanUser)}" target="_blank" rel="noopener" class="btn-sharp">
+        <a ${env.STORE_ENABLED==="1"?'style="display:none"':""} href="https://t.me/${esc(tgUser)}?start=track_${esc(cleanUser)}" target="_blank" rel="noopener" class="btn-sharp">
           ${t.track_in_bot}
         </a>
         <button class="btn-sharp" id="shareProfileBtn" onclick="shareProfile()">
@@ -3034,9 +3036,11 @@ export function renderProfilePage(
       if (refresh) q.push('refresh=1');
       var retryBtn = '<div style="margin-top:8px;"><button class="btn-sharp" style="font-size:0.8rem;padding:4px 12px;" onclick="loadCommentsForPost(currentUsername, ' + idx + ', true)">${t.comments_retry}</button></div>';
 
-      fetch('/api/comments/' + encodeURIComponent(username) + '/' + idx + (q.length ? '?' + q.join('&') : ''))
+      function requestComments(){return fetch('/api/comments/' + encodeURIComponent(username) + '/' + idx + (q.length ? '?' + q.join('&') : ''))}
+      (window.shopInit ? window.shopInit().then(requestComments) : requestComments())
         .then(function(res) { return res.json().catch(function() { return { ok: false }; }); })
         .then(function(data) {
+          if(data && data.offer && window.shopOpen){box.style.display='none';shopOpen('comments',data.retryAt);return}
           if (data && Number(data.retryAfter) > 0) box._refreshUntil = Date.now() + Number(data.retryAfter) * 1000;
           if (data && data.ok && data.comments && data.comments.length) {
             box.dataset.loaded = 'true';
@@ -3465,6 +3469,7 @@ export function renderProfilePage(
         .then(function(r) { return r.json(); })
         .then(function(data) {
           moreBusy = false;
+          if(data && data.offer && window.shopOpen){setMoreButton('retry');shopOpen('history');return}
           if (!data || !data.ok) {
             setMoreButton('retry');
             showToast((data && data.error) || '${t.toast_error}');

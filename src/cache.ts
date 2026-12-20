@@ -18,8 +18,11 @@ function edgeCacheKey(request: Request, url: URL): Request {
   return new Request(key.toString(), { method: "GET" });
 }
 
+const isolated = new WeakSet<Request>();
+export function isolateStoreRequest(req:Request){isolated.add(req)}
 export async function matchEdgeCache(request: Request): Promise<Response | null> {
   try {
+    if(isolated.has(request))return null;
     if (typeof caches === "undefined" || !(caches as any).default) return null;
     if (request.method !== "GET") return null;
 
@@ -58,6 +61,7 @@ export function putEdgeCache(
   ctx?: ExecutionContext,
   ttlSeconds = 600
 ): void {
+  if(isolated.has(request))return;
   try {
     if (typeof caches === "undefined" || !(caches as any).default) return;
     if (request.method !== "GET" || response.status !== 200) return;

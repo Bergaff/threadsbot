@@ -5,10 +5,11 @@ export interface TgUser { id: number; is_bot?: boolean; username?: string; langu
 export interface TgMessage {
   message_id: number; chat: { id: number }; from?: TgUser; text?: string; caption?: string;
   reply_to_message?: TgMessage; document?: { file_id: string; file_name?: string };
-  successful_payment?: { total_amount: number; invoice_payload: string };
+  successful_payment?: { total_amount: number; invoice_payload: string; currency?:string; telegram_payment_charge_id?:string };
+  refunded_payment?: { total_amount:number;invoice_payload:string;currency:string;telegram_payment_charge_id:string };
 }
 export interface CallbackQuery { id: string; from: TgUser; data?: string; message?: TgMessage; }
-export interface TelegramUpdate { update_id: number; message?: TgMessage; callback_query?: CallbackQuery; pre_checkout_query?: { id: string; from: TgUser }; }
+export interface TelegramUpdate { update_id: number; message?: TgMessage; callback_query?: CallbackQuery; pre_checkout_query?: { id: string; from: TgUser; invoice_payload?:string;currency?:string;total_amount?:number }; }
 
 type ApiResult<T> = { ok: boolean; result: T; description?: string };
 
@@ -58,7 +59,7 @@ export class Telegram {
     return this.call("answerCallbackQuery", { callback_query_id, ...value });
   }
   answerPreCheckoutQuery(id: string, ok = true): Promise<unknown> {
-    return this.call("answerPreCheckoutQuery", { pre_checkout_query_id: id, ok });
+    return this.call("answerPreCheckoutQuery", { pre_checkout_query_id: id, ok, ...(!ok?{error_message:"Invoice expired or unavailable"}:{}) });
   }
   sendInvoice(chat_id: number, title: string, description: string, payload: string, amount: number): Promise<unknown> {
     return this.call("sendInvoice", { chat_id, title, description, payload, currency: "XTR", prices: [{ label: title, amount }] });

@@ -165,6 +165,7 @@ export class Database {
       SELECT a.username, a.last_post_id 
       FROM tracked_authors a
       INNER JOIN user_tracks u ON u.author_username = a.username
+      INNER JOIN subscriptions sub ON sub.user_id=u.user_id AND sub.expires_at>strftime('%Y-%m-%dT%H:%M:%fZ','now')
       GROUP BY a.username
       ORDER BY a.last_checked_at ASC
       LIMIT ?
@@ -184,7 +185,7 @@ export class Database {
     await this.initTrackingTables();
     const cleanUser = username.replace(/^@/, "").toLowerCase();
     const res = await this.db.prepare(
-      "SELECT user_id FROM user_tracks WHERE author_username=?"
+      "SELECT u.user_id FROM user_tracks u JOIN subscriptions s ON s.user_id=u.user_id WHERE u.author_username=? AND s.expires_at>strftime('%Y-%m-%dT%H:%M:%fZ','now')"
     ).bind(cleanUser).all<{ user_id: number }>();
     return (res.results || []).map(r => Number(r.user_id));
   }

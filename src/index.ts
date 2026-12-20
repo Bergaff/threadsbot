@@ -1,3 +1,7 @@
+import {starUpdate} from "./storeStars";
+import {account, storeApi, rights, limitedComments, offers, json as storeJson} from "./store";
+import {runStore, cleanStore} from "./storeWatch";
+import {isolateStoreRequest} from "./cache";
 import { makeRequestMetric, writeRequestMetric, markJoined, markHttpFirst, markCommentRepeat } from "./experimentMetrics";
 import { classifyCommentCache, commentCacheUsable, commentCacheBody, commentCacheTtl, commentRefreshScope, commentToken, type CommentCacheEntry } from "./commentCache";
 import { CommentFlights, commentFlightKey } from "./commentFlights";
@@ -195,6 +199,7 @@ async function staleProfile(db: Database, username: string): Promise<ProfileData
   }
 }
 
+const limitedProfiles=new WeakSet<Request>();
 async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const reqStart = Date.now();
     const url = new URL(request.url);
@@ -306,7 +311,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           }
         }
 
-        console.log(`[Payment Webhook] IP: ${clientIp}, method: ${request.method}, params:`, JSON.stringify(params));
+        console.log("[Payment Webhook]", request.method);
 
         // Если передан идентификатор пользователя (uid) через data или order_id
         const rawData = String(params.data || params.custom || "");
@@ -538,7 +543,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     if (url.pathname === "/setup-webhook") {
       const auth = request.headers.get("authorization");
       const secretParam = url.searchParams.get("secret");
-      const isAuth = auth === `Bearer ${env.WEBHOOK_SECRET}` || secretParam === env.WEBHOOK_SECRET;
+      const isAuth = !!env.WEBHOOK_SECRET && (auth === `Bearer ${env.WEBHOOK_SECRET}` || (env.STORE_ENABLED!=="1" && secretParam === env.WEBHOOK_SECRET));
       if (!isAuth) {
         return Response.json({
           ok: false,
@@ -560,7 +565,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const data = await response.json<any>();
       return Response.json({
         ok: Boolean(data.ok),
-        registered_url: webhook,
+        registered_url: url.origin+"/telegram/…",
         drop_pending_updates: dropPending,
         telegram_response: data
       });
@@ -569,7 +574,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     if (url.pathname.startsWith("/telegram/")) {
       const pathSecret = url.pathname.slice("/telegram/".length).replace(/\/$/, "");
       const headerSecret = request.headers.get("x-telegram-bot-api-secret-token");
-      const isAuthorized = pathSecret === env.WEBHOOK_SECRET || headerSecret === env.WEBHOOK_SECRET;
+      const isAuthorized = !!env.WEBHOOK_SECRET && (headerSecret === env.WEBHOOK_SECRET || (env.STORE_ENABLED!=="1" && pathSecret === env.WEBHOOK_SECRET));
       if (!isAuthorized) {
         return new Response("Forbidden", { status: 403 });
       }
@@ -579,6 +584,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
 
       const update = await request.json<TelegramUpdate>();
 
+      if(await starUpdate(env,update,new Telegram(env.TELEGRAM_TOKEN)))return Response.json({ok:true});
       if (needsBrowser(update)) {
         ctx.waitUntil((async () => {
           const tg = new Telegram(env.TELEGRAM_TOKEN);
@@ -665,7 +671,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const candidate = authQuery || authCookie;
       if (!candidate) return { isPremium: false };
 
-      const uid = await verifyAuthToken(candidate, e.WEBHOOK_SECRET);
+      const uid = await verifyAuthToken(candidate, e.SITE_AUTH_SECRET||e.WEBHOOK_SECRET);
       if (!uid) return { isPremium: false };
 
       const d = new Database(e);
@@ -887,7 +893,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const { isPremium, newAuthCookie } = await checkPremiumUser(request, env);
       const fresh = await db.cache<ProfileData>(username, "web_profile", 0, webProfileTtl);
       const cached = fresh || (await staleProfile(db, username));
-      let res = renderProfilePage(env, username, cached, null, lang, isPremium, country, targetPostId, url.origin);
+      let res = renderProfilePage(env, username, env.STORE_ENABLED==="1" && env.STORE_LIMITS==="1" && cached?.posts ? {...cached,posts:cached.posts.slice(0,20),endReached:false}:cached, null, lang, isPremium, country, targetPostId, url.origin);
       if (extendedWebProfileCache) res.headers.set("cache-control", "no-store");
       if (newAuthCookie) {
         res = new Response(res.body, res);
@@ -935,7 +941,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const stale = !cached && !forceRefresh ? await staleProfile(db, username) : null;
       const initialData = isNotFound ? null : ((cached || stale) as ProfileData);
       const errorMsg = isNotFound ? (lang === "en" ? "Profile Not Found in Threads" : "Профиль не найден в Threads") : null;
-      let res = renderProfilePage(env, username, initialData, errorMsg, lang, isPremium, country, undefined, url.origin);
+      let res = renderProfilePage(env, username, env.STORE_ENABLED==="1" && env.STORE_LIMITS==="1" && initialData?.posts ? {...initialData,posts:initialData.posts.slice(0,20),endReached:false}:initialData, errorMsg, lang, isPremium, country, undefined, url.origin);
       if (extendedWebProfileCache) res.headers.set("cache-control", "no-store");
       if (isNotFound) {
         res = new Response(res.body, {
@@ -997,7 +1003,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       // скрапер глубже (N + 20) и объединяем результат с кешем.
       // ==========================================
       if (url.searchParams.get("more") === "1") {
-        const have = Math.max(0, Math.min(MORE_POSTS_MAX, parseInt(url.searchParams.get("have") || "0", 10) || 0));
+        const have = Math.max(0, Math.min(limitedProfiles.has(request)?20:MORE_POSTS_MAX, parseInt(url.searchParams.get("have") || "0", 10) || 0));
         const noStore = { "cache-control": "no-store" };
         const cachedRaw = await db.cache<any>(username, "web_profile", 0, webProfileTtl);
         const cachedOk = cachedRaw && !cachedRaw.notFound && cachedRaw.status !== "user_not_found" ? cachedRaw : null;
@@ -1033,7 +1039,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           }
         }
 
-        const target = Math.min(MORE_POSTS_MAX, Math.max(have, basePosts.length) + MORE_POSTS_STEP);
+        const target = Math.min(limitedProfiles.has(request) ? 21 : MORE_POSTS_MAX, Math.max(have, basePosts.length) + MORE_POSTS_STEP);
         const flightKey = `${username}#more${target}`;
         let morePromise = inFlightProfileFetches.get(flightKey);
         if (morePromise) markJoined(request, env.EXPERIMENT_REQUEST_METRICS === "1");
@@ -1566,7 +1572,43 @@ export default {
     if (hostRedirect) return hostRedirect;
     // Дополнительные метрики не влияют на ответ и не сохраняют содержимое.
     const startedAt = Date.now();
-    const response = await handleFetch(request, env, ctx);
+    const path=new URL(request.url).pathname;
+    const store=env.STORE_ENABLED==="1";
+    if(store && path.startsWith("/store/"))return storeApi(request,env);
+    const profileApi=path.startsWith("/api/profile/");
+    const commentsApi=/^\/api\/comments\/[a-zA-Z0-9._]+\/\d+$/.test(path);
+    const gate=store && env.STORE_LIMITS==="1";
+    const protectedRoute=store && (profileApi||commentsApi||/^\/(?:@|profile\/|user\/|u\/)/.test(path)||path.includes("/post/"));
+    if(protectedRoute)isolateStoreRequest(request);
+    const legacy=async()=>{
+      const u=new URL(request.url);
+      const token=u.searchParams.get("auth")||request.headers.get("cookie")?.match(/(?:^|;\s*)threads_auth=([A-Za-z0-9._]+)/)?.[1];
+      const uid=token && await verifyAuthToken(token,env.SITE_AUTH_SECRET||env.WEBHOOK_SECRET);
+      return !!uid && await new Database(env).hasSubscription(uid)
+    }
+    const load=()=>handleFetch(request,env,ctx)
+    let response:Response;
+    if(gate && commentsApi && !(await legacy()) && (await offers(env)).some(p=>p==="day"||p==="premium")){
+      response=await limitedComments(request,env,load)
+    }else if(gate && profileApi && (await offers(env)).some(p=>p==="history"||p==="day"||p==="premium")){
+      const name=decodeURIComponent(path.slice("/api/profile/".length)).replace(/^@/,"").toLowerCase()
+      const allowed=await legacy()||(await rights(env.DB,await account(request,env.DB),name)).history
+      if(!allowed)limitedProfiles.add(request);
+      const result=await load()
+      if(!allowed && result.ok){
+        const body=await result.json<any>()
+        if(body.posts?.length>20){
+          const q=new URL(request.url).searchParams;
+          if(q.get("more")==="1" && Number(q.get("have"))>=20) return storeJson({ok:false,offer:"history"},402)
+          body.posts=body.posts.slice(0,20);body.hasMore=true;body.endReached=false
+        }
+        response=storeJson(body)
+      }else response=result
+    }else response=await load()
+    if(protectedRoute){
+      response=new Response(response.body,response)
+      response.headers.set("cache-control","private, no-store")
+    }
     if (env.EXPERIMENT_REQUEST_METRICS === "1") {
       ctx.waitUntil(makeRequestMetric(request, response, startedAt, env.VERSION || "unknown")
         .then(metric => writeRequestMetric(env, metric)).catch(() => {}));
@@ -1621,6 +1663,11 @@ export default {
   },
 
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext) {
+    if(controller.cron==="*/5 * * * *"){
+      if(env.STORE_ENABLED==="1")ctx.waitUntil(runStore(env))
+      return
+    }
+    if(env.STORE_ENABLED==="1")ctx.waitUntil(cleanStore(env.DB))
     // Техническая очистка + самодиагностика аккаунтов каждые 6 часов.
     ctx.waitUntil(
       (async () => {

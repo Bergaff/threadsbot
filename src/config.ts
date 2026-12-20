@@ -1,4 +1,10 @@
 export interface Env {
+  STORE_ENABLED?:string;
+  STORE_STARS?:string;
+  SITE_AUTH_SECRET?:string;
+  STORE_PRODUCTS?:string;
+  STORE_PAUSE?:string;
+  STORE_LIMITS?:string;
   DB: D1Database;
   /** Номер счётчика Яндекс Метрики (pr88); пусто - счётчика нет */
   YANDEX_METRIKA_ID?: string;
