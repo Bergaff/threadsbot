@@ -1972,7 +1972,7 @@ export function renderHomePage(
   const t = I18N[lang];
   const tgUser = getBotUsername(env);
   const homeCanonical = `${origin}/${lang === 'en' ? 'en/' : ''}`;
-  const ver = env.VERSION || "pr121-2026-10-02-aads-sticky";
+  const ver = env.VERSION || "pr122-2026-10-02-comments-flight";
 
   const html = `<!DOCTYPE html>
 <html lang="${lang}">
@@ -2591,9 +2591,9 @@ export function renderProfilePage(
   <link rel="alternate" hreflang="ru" href="${origin}/@${esc(cleanUser)}">
   <link rel="alternate" hreflang="en" href="${origin}/@${esc(cleanUser)}?lang=en">
   <link rel="alternate" hreflang="x-default" href="${origin}/@${esc(cleanUser)}">
-  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=${esc(env.VERSION || 'pr121-2026-10-02-aads-sticky')}">
-  <link rel="alternate icon" href="/favicon.ico?v=${esc(env.VERSION || 'pr121-2026-10-02-aads-sticky')}">
-  <link rel="apple-touch-icon" href="/favicon.svg?v=${esc(env.VERSION || 'pr121-2026-10-02-aads-sticky')}">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=${esc(env.VERSION || 'pr122-2026-10-02-comments-flight')}">
+  <link rel="alternate icon" href="/favicon.ico?v=${esc(env.VERSION || 'pr122-2026-10-02-comments-flight')}">
+  <link rel="apple-touch-icon" href="/favicon.svg?v=${esc(env.VERSION || 'pr122-2026-10-02-comments-flight')}">
   <meta property="og:site_name" content="Threads Viewer">
   <meta property="og:type" content="${targetPost ? 'article' : 'profile'}">
   <meta property="og:title" content="${esc(ogTitle)}">
@@ -3000,6 +3000,8 @@ export function renderProfilePage(
     function loadCommentsForPost(username, idx, refresh) {
       var box = document.getElementById('comments-' + idx);
       if (!box) return;
+      if (${env.COMMENTS_SINGLEFLIGHT === "1" ? "true" : "false"} && box._commentsLoading) return;
+      box._commentsLoading = true;
       box.innerHTML = '<div class="comments-loading"><span class="loading-bar"></span> ${t.loading_comments}</div>';
 
       var code = box.getAttribute('data-code') || '';
@@ -3040,7 +3042,7 @@ export function renderProfilePage(
         .catch(function() {
           delete box.dataset.loaded;
           box.innerHTML = '<div class="comments-error">${t.comments_failed}' + retryBtn + '</div>';
-        });
+        }).finally(function() { box._commentsLoading = false; });
     }
 
     // Счётчик ответов "40" / "1,2K" / "3 тыс." -> число; есть, но не разобран -> 1
@@ -3739,9 +3741,9 @@ export function renderNotFoundPage(lang: Lang = "ru", origin = "https://threadsv
   <meta name="mitgo-verification" content="29cab922-c980-4a1e-befe-778cda341cad">
   <meta name="octoclick-verification" content="606e95d69781b66aad762b85526bb4eb">
   <meta name="octoclick-verification" content="d5d73c85da6094ca132849a4fc7b3a67">
-  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=pr121-2026-10-02-aads-sticky">
-  <link rel="alternate icon" href="/favicon.ico?v=pr121-2026-10-02-aads-sticky">
-  <link rel="apple-touch-icon" href="/favicon.svg?v=pr121-2026-10-02-aads-sticky">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=pr122-2026-10-02-comments-flight">
+  <link rel="alternate icon" href="/favicon.ico?v=pr122-2026-10-02-comments-flight">
+  <link rel="apple-touch-icon" href="/favicon.svg?v=pr122-2026-10-02-comments-flight">
   <script>
     (function(){
       var t = localStorage.getItem('threads_theme');
@@ -3988,7 +3990,7 @@ function renderShopShell(
   <meta property="og:title" content="${esc(opts.title)}">
   <meta property="og:description" content="${esc(opts.description)}">
   <meta property="og:type" content="website">
-  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=pr121-2026-10-02-aads-sticky">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=pr122-2026-10-02-comments-flight">
   <script>
     (function(){
       var t = localStorage.getItem("threads_theme");

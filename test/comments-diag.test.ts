@@ -125,6 +125,29 @@ describe("/api/comments", () => {
     expect(scrape).toContain("Собрано 1 из ~40 по счётчику");
   });
 
+  it("с флагом объединяет 10 одновременных запросов к коду поста, но не повтор после завершения", async () => {
+    const { env } = makeEnv(); env.COMMENTS_SINGLEFLIGHT = "1";
+    let finish!: (value: any) => void;
+    threadsMock.fetchCommentsByCode.mockImplementationOnce(() => new Promise(r => { finish = r; }));
+    const req = () => new Request("https://threadsviewer.online/api/comments/zuck/3?code=DAbc_12-xY&r=2");
+    const calls = Array.from({length: 10}, () => worker.fetch(req(), env, ctx));
+    // Разрешаем асинхронным проверкам и mock D1 дойти до сборщика.
+    for (let i=0; i<50 && !finish; i++) await new Promise(r => setTimeout(r, 0));
+    expect(threadsMock.fetchCommentsByCode).toHaveBeenCalledTimes(1);
+    finish({status:"ok", data:[{author:"a",text:"hello"}]});
+    const responses = await Promise.all(calls);
+    expect(responses.map(r => r.status)).toEqual(Array(10).fill(200));
+    threadsMock.fetchCommentsByCode.mockResolvedValueOnce({status:"ok",data:[]});
+    await worker.fetch(req(), env, ctx);
+    expect(threadsMock.fetchCommentsByCode).toHaveBeenCalledTimes(2);
+  });
+  it("старый путь без флага не объединяет обращения", async () => {
+    const { env } = makeEnv();
+    threadsMock.fetchCommentsByCode.mockResolvedValue({status:"ok",data:[]});
+    const req = () => new Request("https://threadsviewer.online/api/comments/zuck/0?code=DAbc_12-xY");
+    await Promise.all([worker.fetch(req(),env,ctx), worker.fetch(req(),env,ctx)]);
+    expect(threadsMock.fetchCommentsByCode).toHaveBeenCalledTimes(2);
+  });
   it("without a code falls back to the old index-based path", async () => {
     const { env } = makeEnv();
     threadsMock.fetchComments.mockResolvedValue({ status: "post_not_found", data: null });

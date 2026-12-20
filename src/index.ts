@@ -1,3 +1,4 @@
+import { CommentFlights, commentFlightKey } from "./commentFlights";
 import { diagDue, lastCronAt, parseHistory, runDiagnostics, sendDiagToAdmins } from "./diagnostics";
 import { isPostCode } from "./postCode";
 import { handleAdminRoute, verifyAdmin } from "./admin";
@@ -112,6 +113,13 @@ async function waitForSharedProfile(db: Database, username: string, lockScope: s
   return null;
 }
 
+// Изолят Worker: не глобальная блокировка, не кеш и не общий пул между сайтами.
+const commentsFlights = new WeakMap<object, CommentFlights<Awaited<ReturnType<typeof fetchCommentsByCode>>>>();
+function commentsFlightsFor(env: Env) {
+  let flights = commentsFlights.get(env.DB);
+  if (!flights) { flights = new CommentFlights(); commentsFlights.set(env.DB, flights); }
+  return flights;
+}
 const inFlightProfileFetches = new Map<string, Promise<{ data: ProfileData | null; status: any; account?: string; error?: string }>>();
 
 function isValidThreadsUsername(u: string): boolean {
@@ -1331,8 +1339,16 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       }
 
       try {
+        // Объединяем только стабильный код поста; числовая позиция может измениться.
+        // Права проверены до объединения, варианты и refresh остаются раздельными.
+        const loadByCode = () => fetchCommentsByCode(env, username, postCode, 30, expectedReplies);
         const fetched = postCode
-          ? await fetchCommentsByCode(env, username, postCode, 30, expectedReplies)
+          ? env.COMMENTS_SINGLEFLIGHT === "1"
+            ? await commentsFlightsFor(env).run(commentFlightKey({ username, code: postCode,
+                replies: url.searchParams.get("r"), refresh,
+                access: isAuthAdmin ? "admin" : isPremium ? "premium" : "public",
+                language: request.headers.get("accept-language") || "" }), loadByCode)
+            : await loadByCode()
           : await fetchComments(env, username, postIndex, 30);
         // Счётчик самого поста со страницы поста точнее числа из ленты (pr101: у цитат было «0 из ~71»)
         const realExpected = typeof (fetched as { expected?: number }).expected === "number" ? (fetched as { expected?: number }).expected as number : expectedReplies;

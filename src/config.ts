@@ -57,6 +57,8 @@ export interface Env {
   KEEPALIVE_HOURS?: string;
   /** "0" - профили всегда через браузер; по умолчанию сначала пробуем публичную страницу без браузера (pr105) */
   HTTP_FIRST?: string;
+  /** Эксперимент устранения одновременных запросов комментариев: только "1" включает. */
+  COMMENTS_SINGLEFLIGHT?: string;
 }
 
 export const LIMITS = {
