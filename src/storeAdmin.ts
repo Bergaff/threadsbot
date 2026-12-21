@@ -100,7 +100,7 @@ export async function storeAdmin(req: Request, env: Env) {
   <p>Уникальные покупатели на каждом этапе по тарифу, валюте и языку. Переход означает нажатие для открытия кассы или бота. Оплату и выдачу подтверждает сервер.</p>
   ${table(funnel[0].results)}
   <details open><summary>Действия покупателей · последние 200 записей</summary>
-  <p>Один код на аккаунт сайта. Telegram ID виден после привязки. Одинаковые действия за день объединены, время последнего указано по Москве. Дни учитываются по UTC. Для отказов RollyPay показаны HTTP-код и подсказка по ответу кассы. Номер заказа для поддержки указан ниже. При отказах только на английской версии проверьте подключение intl_card.</p>
+  <p>Один код на аккаунт сайта. Telegram ID виден после привязки. Одинаковые действия за день объединены, время последнего указано по Москве. Дни учитываются по UTC. Для отказов RollyPay показаны HTTP-код и подсказка по ответу кассы. Номер заказа для поддержки указан ниже. В новых заказах RollyPay сам предлагает доступные способы оплаты.</p>
   ${table(funnel[1].results.map(r=>({...r,Этап:stepLabels[String(r.Этап)]||r.Этап})))}</details>` : "<p>Статистика этапов временно недоступна.</p>";
   const starPrices = stars(env);
   const active = await offers(env),
@@ -123,7 +123,7 @@ export async function storeAdmin(req: Request, env: Env) {
   ]);
   return new Response(
     `<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Продажи</title><style>body{font:16px system-ui;max-width:920px;margin:auto;padding:20px;color:#192838}table{border-collapse:collapse;width:100%}td,th{overflow-wrap:anywhere;padding:9px;border-bottom:1px solid #ddd;text-align:left}div{overflow:auto}form{padding:8px}button{padding:6px}</style><a href="/admin">← Админка</a><h1>Продажи</h1><p>Остановка новых продаж сохраняет купленные права.</p>
-${eur ? "<p>Цены на английском указаны ориентировочно в евро. Счёт intl_card создаётся в рублях по курсу Банка России. RollyPay конвертирует его по своему курсу.</p>" : '<form method="post"><p>В английской версии до обновления доступна только оплата Stars при её настройке. Обновление D1 (0008) сохранит заказы и включит цены в евро. Сначала проверьте доступность intl_card в кассе.</p><button name="action" value="enable-eur">Обновить D1 и включить EUR</button></form>'}
+${eur ? "<p>Цены на английском указаны ориентировочно в евро. Счёт создаётся в рублях по курсу Банка России. Способ оплаты выбирает покупатель на странице RollyPay.</p>" : '<form method="post"><p>В английской версии до обновления доступна только оплата Stars при её настройке. Обновление D1 (0008) сохранит заказы и включит цены в евро.</p><button name="action" value="enable-eur">Обновить D1 и включить EUR</button></form>'}
 ${Object.values(catalog).filter(item=>item.product!=="export")
   .map(
     (p) =>

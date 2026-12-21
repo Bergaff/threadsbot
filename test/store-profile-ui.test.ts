@@ -63,7 +63,9 @@ it.each(["ru","en"] as const)("shows card and Telegram prices before linking (%s
     modal.querySelector<HTMLButtonElement>('[data-plan="history"]')!.click();
     expect(modal.textContent).toContain("20 Stars");
     if(lang==="en"){
-      expect(modal.textContent).toContain("100.00 RUB");
+      expect(modal.textContent).not.toMatch(/100[.,]00|[0-9] RUB|converts it to euros/);
+      expect(modal.textContent).toContain("RollyPay bills in RUB");
+      expect(modal.querySelector('[data-eur]')?.textContent).toContain("RollyPay");
       expect(modal.textContent).toContain("≈ €1.00");
     }
     modal.querySelector<HTMLButtonElement>('[data-stars="history"]')!.click();
@@ -184,7 +186,7 @@ it.each(["en","ru"] as const)("keeps old foreign invoices out of %s prices and c
    click();
    await vi.waitFor(()=>expect(calls.find(c=>c.action==="buy")?.currency).toBe("RUB"));
    expect(calls.filter(c=>c.event==="click")).toHaveLength(2);
-   if(en)expect(calls.find(c=>c.action==="buy")).toMatchObject({amountMinor:"12900",eurCents:"129"});
+   if(en)expect(calls.find(c=>c.action==="buy")).toMatchObject({amountMinor:"12900",eurCents:"129",checkout:"hosted"});
  }finally{
    delete (window as any).shopOpen;
    delete (window as any).shopInit;
@@ -266,4 +268,24 @@ it("temporarily disables just the rejected EUR method and keeps Stars available"
    expect(card.disabled).toBe(false);
    expect(card.textContent).toContain("€1.29");
  }finally{vi.useRealTimers();document.body.replaceChildren();delete (window as any).shopOpen;delete (window as any).shopInit}
+});
+
+it("keeps the English EUR estimate on resumed orders and purchases without showing the RUB conversion",async()=>{
+ const {storePanel}=await import("../src/storeUi");
+ const [markup,js]=storePanel("author","en").split("<script>");
+ document.body.innerHTML=markup;
+ const modal=document.querySelector("dialog")!;
+ modal.showModal=()=>{modal.open=true};
+ const fetch=async()=>({json:async()=>({ok:true,active:["premium"],web:["premium"],plans:[],files:[],subs:[],stars:{premium:90},
+    orders:[{product:"premium",status:"pending",currency:"RUB",amount_minor:29345,eur_cents:299,created_at:"2026-12-21T12:00:00Z"}]})});
+ new Function("fetch",js.split("</script>")[0])(fetch);
+ try{
+   for(const mode of ["prices","account"]){
+     await (window as any).shopOpen(mode);
+     expect(modal.textContent).toContain("Resume payment");
+     expect(modal.textContent).toContain("≈ €2.99");
+     expect(modal.textContent).toContain("billed in RUB");
+     expect(modal.textContent).not.toMatch(/293[.,]45|29345|₽/);
+   }
+ }finally{document.body.replaceChildren();delete (window as any).shopOpen;delete (window as any).shopInit}
 });

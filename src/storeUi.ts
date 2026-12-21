@@ -72,7 +72,7 @@ async function call(action,data={}){
      tick()
      if(alt)alt.focus()
    }
-   if(alt)throw new ShopNotice(tr('Оплата картой временно недоступна. Выберите Telegram Stars или попробуйте позже.','Card checkout is unavailable. Choose Telegram Stars or try again later.'))
+   if(alt)throw new ShopNotice(tr('Оплата картой временно недоступна. Выберите Telegram Stars или попробуйте позже.','RollyPay is unavailable. Choose Telegram Stars or try again later.'))
  }
  if(!v.ok&&action==='checkout'&&['expired_invoice','check_status'].includes(v.error))return {closed:v.error}
  if(!v.ok&&v.error==='pending'&&action==='buy')return {pending:true}
@@ -142,7 +142,8 @@ window.shopOpen=async function(mode,retry,selected){
  button(tr('Мои покупки','My purchases'),()=>shopOpen('account'))
  }
  function orderPrice(o){
-   return o.eur_cents?'≈ '+money(o.eur_cents,'EUR')+' · '+money(o.amount_minor,'RUB'):money(o.amount_minor,o.currency)
+   if(!o.eur_cents)return money(o.amount_minor,o.currency)
+   return lang==='en'?'≈ '+money(o.eur_cents,'EUR')+' · billed in RUB':money(o.amount_minor,'RUB')
  }
  function resume(o){
    if(o.status==='created'){
@@ -213,8 +214,8 @@ window.shopOpen=async function(mode,retry,selected){
  }
  if(!v.linked&&premium&&['prices','watch'].includes(mode))button(tr('Подключить Telegram','Connect Telegram'),()=>connect('Telegram'))
  line(tr('Разовая оплата, без автопродления.','One-time payment. No automatic renewal.'))
- if(lang==='en'&&!v.web.length)line('Card payments are currently unavailable.')
- if(v.web.length&&Object.keys(v.stars).length&&!premium)line(tr('После выбора тарифа можно оплатить картой или Telegram Stars.','Choose a plan, then pay by card or Telegram Stars.'))
+ if(lang==='en'&&!v.web.length)line('RollyPay is currently unavailable.')
+ if(v.web.length&&Object.keys(v.stars).length&&!premium)line(tr('После выбора тарифа можно оплатить картой или Telegram Stars.','Choose a plan, then pay via RollyPay or Telegram Stars.'))
  if(mode==='prices'&&v.count<=depth)line(tr('История доступна, когда найдено больше '+depth+' постов.','History becomes available once more than '+depth+' posts are found.'))
  const list=mode==='prices'?['history','day','watch','premium']:mode==='history'?['history','day']:mode==='comments'?['day']:[mode]
  for(const p of list){
@@ -243,8 +244,8 @@ window.shopOpen=async function(mode,retry,selected){
  const amountMinor=intl?rubQuote:currency==='XTR'?v.stars[p]:terms[p].amountMinor
  const shown=intl?'≈ '+money(eurCents[p],'EUR'):money(amountMinor,currency)
  const label=names[p]+' · '+shown
- if(intl)line('Invoice amount: '+(rubQuote/100).toFixed(2)+' RUB. RollyPay converts it to euros at checkout. Check the final amount before paying.')
- const choice=button((method==='web'?tr('Картой','Card'):'Telegram Stars')+' · '+shown,async()=>{
+ if(intl)line('Euro prices are estimates. RollyPay bills in RUB. Check the final amount and available methods at checkout.')
+ const choice=button((method==='web'?tr('Картой','RollyPay'):'Telegram Stars')+' · '+shown,async()=>{
  track(p,currency,'click')
  try{
  if(order){
@@ -264,7 +265,7 @@ window.shopOpen=async function(mode,retry,selected){
    }
  }
  if((p==='watch'||method==='stars')&&!v.linked)return await connect(label,p,currency)
- const r=await call('buy',{product:p,method,currency,amountMinor:String(amountMinor),...(intl?{eurCents:String(eurCents[p])}:{})})
+ const r=await call('buy',{product:p,method,currency,amountMinor:String(amountMinor),...(intl?{checkout:'hosted',eurCents:String(eurCents[p])}:{})})
  if(r.pending){track(p,currency,'blocked');return shopOpen('account')}
  return pay(r,p,label,currency)
  }catch(err){track(p,currency,'error');throw err}

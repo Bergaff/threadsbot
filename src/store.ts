@@ -659,11 +659,11 @@ export async function storeApi(req: Request, env: Env) {
     return fail("already_active");
   const xtr = body.method === "stars";
   if (!xtr && body.method !== "web") return fail("method");
-  // Require both displayed amounts. A stale page must not silently change the invoice.
+  // Reject pages that still promise automatic EUR conversion by the provider.
   const fx=euro ? await getRate(now) : null;
   if(euro && !fx)return fail("rate_unavailable",503);
   const invoiceMinor=fx ? rubMinor(p,fx) : terms.amountMinor;
-  if(euro && (body.currency!=="RUB" || body.eurCents!==String(EUR_CENTS[p]) ||
+  if(euro && (body.checkout!=="hosted" || body.currency!=="RUB" || body.eurCents!==String(EUR_CENTS[p]) ||
     body.amountMinor!==String(invoiceMinor)))return fail("price_changed",409);
   if (!xtr && ((body.currency || "RUB") !== terms.currency ||
       (body.amountMinor !== undefined && body.amountMinor !== String(invoiceMinor))))
@@ -683,7 +683,7 @@ export async function storeApi(req: Request, env: Env) {
   // A failed EUR checkout must not block Stars, RUB or a different product.
   if (euro) {
     const last = await s(`SELECT updated_at FROM commerce_orders
-      WHERE owner_id=? AND product=? AND author_id IS ? AND currency='RUB' AND json_extract(terms_json,'$.method')='intl_card'
+      WHERE owner_id=? AND product=? AND author_id IS ? AND currency='RUB' AND json_extract(terms_json,'$.method')='hosted'
         AND status='failed' AND updated_at>?
       ORDER BY updated_at DESC LIMIT 1`,owner,p,bound,iso(now-30000))
       .first<{updated_at:string}>();
@@ -705,7 +705,7 @@ export async function storeApi(req: Request, env: Env) {
     terms.policyVersion,
     JSON.stringify({
       ...terms,
-      ...(fx ? {method:"intl_card",eurCents:EUR_CENTS[p],rateDate:fx.date,rubPerEur10000:fx.units} : {}),
+      ...(fx ? {method:"hosted",eurCents:EUR_CENTS[p],rateDate:fx.date,rubPerEur10000:fx.units} : {}),
       lang,
       amountMinor: price,
       currency: xtr ? "XTR" : terms.currency,
@@ -752,7 +752,7 @@ export async function storeApi(req: Request, env: Env) {
     orderId: order,
     amount: price / 100,
     currency: terms.currency,
-    method: euro ? "intl_card" : undefined,
+    // Omit payment_method so the hosted form offers only enabled options.
     description: "Threads Viewer " + p,
     successUrl: back.href,
     failUrl: back.href,
