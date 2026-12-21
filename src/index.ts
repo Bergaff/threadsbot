@@ -1,7 +1,7 @@
 import {starUpdate} from "./storeStars";
 import {account, storeApi, rights, limitedComments, offers, json as storeJson} from "./store";
-import { freeDepth } from "./storeReading";
-import { COMMERCE_POLICY, profileFetchTarget, nextReadingDay } from "./commerceCatalog";
+import { adFree } from "./storeReading";
+import { COMMERCE_POLICY, profileFetchTarget } from "./commerceCatalog";
 import {runStore, cleanStore} from "./storeWatch";
 import {isolateStoreRequest} from "./cache";
 import { makeRequestMetric, writeRequestMetric, markJoined, markHttpFirst, markCommentRepeat } from "./experimentMetrics";
@@ -670,6 +670,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const cookieMatch = cookieHeader.match(/(?:^|;\s*)threads_auth=([A-Za-z0-9._]+)/);
       const authCookie = cookieMatch ? cookieMatch[1] : null;
 
+      if (e.STORE_ENABLED==="1" && !authQuery && !u.pathname.startsWith("/api/") &&
+          await adFree(e.DB,await account(req,e.DB))) return {isPremium:true};
       const candidate = authQuery || authCookie;
       if (!candidate) return { isPremium: false };
 
@@ -1591,7 +1593,9 @@ export default {
     const profileApi=path.startsWith("/api/profile/");
     const commentsApi=/^\/api\/comments\/[a-zA-Z0-9._]+\/\d+$/.test(path);
     const gate=store && env.STORE_LIMITS==="1";
-    const protectedRoute=store && (profileApi||commentsApi||/^\/(?:@|profile\/|user\/|u\/)/.test(path)||path.includes("/post/"));
+    const personalHome=!!request.headers.get("cookie")?.includes("__Host-commerce=") &&
+      ["/","/index.html","/en","/en/","/donate"].includes(path);
+    const protectedRoute=store && (personalHome||profileApi||commentsApi||/^\/(?:@|profile\/|user\/|u\/)/.test(path)||path.includes("/post/"));
     if(protectedRoute)isolateStoreRequest(request);
     const legacy=async()=>{
       const u=new URL(request.url);
@@ -1607,7 +1611,7 @@ export default {
       const name=decodeURIComponent(path.slice("/api/profile/".length)).replace(/^@/,"").toLowerCase()
       const owner=await account(request,env.DB)
       const allowed=await legacy()||(await rights(env.DB,owner,name)).history
-      const depth=allowed?MORE_POSTS_MAX:await freeDepth(env.DB,owner,name,startedAt)
+      const depth=allowed?MORE_POSTS_MAX:COMMERCE_POLICY.freePosts
       if(!allowed)limitedProfiles.set(request,depth);
       const result=await load()
       if(!allowed && result.ok){
@@ -1615,7 +1619,7 @@ export default {
         if(body.posts?.length>depth && depth<MORE_POSTS_MAX){
           const q=new URL(request.url).searchParams;
           if(q.get("more")==="1" && Number(q.get("have"))>=depth) return storeJson({ok:false,offer:"history"},402)
-          body.retryAt=nextReadingDay(startedAt);body.posts=body.posts.slice(0,depth);body.hasMore=true;body.endReached=false;body.historyAvailable=true
+          body.posts=body.posts.slice(0,depth);body.hasMore=true;body.endReached=false;body.historyAvailable=true
         }
         response=storeJson(body)
       }else response=result

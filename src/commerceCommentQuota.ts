@@ -12,7 +12,7 @@ export const RESERVE_COMMENT_SQL = `INSERT INTO commerce_comment_branches(owner_
     ON CONFLICT(owner_id,post_id) DO UPDATE SET state='pending',reservation_id=excluded.reservation_id,expires_at_ms=excluded.expires_at_ms
     WHERE commerce_comment_branches.expires_at_ms<=?
     RETURNING state`;
-/** Одна SQL-команда проверяет лимит и занимает место, поэтому независимые Worker не могут занять четвёртое. */
+/** Одна SQL-команда проверяет лимит и занимает место, поэтому независимые Worker не могут превысить лимит. */
 export async function reserveCommentBranch(db:D1Database,owner:string,postId:string,token:string,now:number):Promise<QuotaReservation> {
   assertInputs(owner,postId,token,now);
   const row=await db.prepare(RESERVE_COMMENT_SQL).bind(owner,postId,token,Math.min(now+PENDING_MS,nextReadingDay(now)),owner,now,COMMERCE_POLICY.freeCommentBranches,now).first<{state:string}>();

@@ -203,3 +203,26 @@ it("offers history only after delivering all 30 free posts and confirming a 31st
   posts.pop();
   expect(JSON.parse((await more(22)).html).historyAvailable).toBeUndefined();
 });
+
+it("hides ad frames only for active website Premium and isolates personalized HTML",async()=>{
+ const {env}=makeEnv();
+ Object.assign(env,{STORE_ENABLED:"1",AADS_MAIN:"123456"});
+ const prepare=env.DB.prepare;
+ let premium=true;
+ env.DB.prepare=(sql:string)=>{
+   const stmt=prepare(sql);
+   if(sql.includes("FROM commerce_sessions"))stmt.first=async()=>({owner_id:"buyer"});
+   if(sql.includes("FROM store_active")&&sql.includes("product='premium'"))stmt.first=async()=>premium?{ok:1}:null;
+   return stmt;
+ };
+ const headers={cookie:"__Host-commerce="+"x".repeat(43)};
+ for(const path of ["/","/@mosseri"]){
+   premium=true;
+   const paid=await get(path,headers,env);
+   expect(paid.html).toContain("premium-notice");
+   expect(paid.html).not.toContain("acceptable.a-ads.com/123456");
+   expect(paid.res.headers.get("cache-control")).toContain("no-store");
+   premium=false;
+   expect((await get(path,headers,env)).html).toContain("acceptable.a-ads.com/123456");
+ }
+});

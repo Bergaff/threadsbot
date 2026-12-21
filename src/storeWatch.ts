@@ -336,7 +336,7 @@ export async function runStore(
   }
 }
 export async function cleanStore(db: D1Database) {
-  await db.prepare("DELETE FROM store_funnel WHERE day<date('now','-6 days')").run().catch(()=>{});
+  await db.prepare("DELETE FROM store_funnel WHERE day<date('now','-13 days')").run().catch(()=>{});
   const now = Date.now(),
     past = new Date(now - 86400000).toISOString();
   await db.batch([

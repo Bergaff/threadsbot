@@ -23,15 +23,15 @@ export async function funnelReport(db:D1Database) {
   // Client events cannot create a payment or delivery milestone.
   const source=`WITH steps AS (
     SELECT owner_id,product,currency,step,seen_at,lang,country,n FROM store_funnel
-      WHERE day>=date('now','-6 days')
+      WHERE day>=date('now','-13 days')
     UNION ALL
     SELECT owner_id,product,currency,'order',created_at,json_extract(terms_json,'$.lang'),'',1
-      FROM commerce_orders WHERE created_at>=date('now','-6 days')
+      FROM commerce_orders WHERE created_at>=date('now','-13 days')
     UNION ALL
     SELECT owner_id,product,currency,
       CASE WHEN currency='XTR' AND status='pending' AND created_at<=strftime('%Y-%m-%dT%H:%M:%fZ','now','-15 minutes')
       THEN 'expired' ELSE status END,updated_at,json_extract(terms_json,'$.lang'),'',1
-      FROM commerce_orders WHERE updated_at>=date('now','-6 days') AND status!='created'
+      FROM commerce_orders WHERE updated_at>=date('now','-13 days') AND status!='created'
   ) `;
   return withTable(db,()=>db.batch<Record<string,unknown>>([
     db.prepare(source+`SELECT product AS Тариф,currency AS Валюта,
@@ -49,7 +49,18 @@ export async function funnelReport(db:D1Database) {
       l.telegram_user_id AS Telegram,s.country AS Страна,s.lang AS Язык,s.product AS Тариф,
       s.currency AS Валюта,s.step AS Этап,s.n AS Раз
       FROM steps s LEFT JOIN commerce_watch_links l ON l.owner_id=s.owner_id
-      ORDER BY s.seen_at DESC, s.step='order' LIMIT 200`)
+      ORDER BY s.seen_at DESC, s.step='order' LIMIT 200`),
+    db.prepare(`WITH clicks AS (
+      SELECT owner_id,product,currency,min(seen_at) AS clicked FROM store_funnel
+      WHERE day>=date('now','-13 days') AND step='click' GROUP BY owner_id,product,currency
+    ), buyers AS (
+      SELECT c.*,EXISTS(SELECT 1 FROM commerce_orders o
+        JOIN commerce_payment_charges a ON a.order_id=o.id
+        WHERE o.owner_id=c.owner_id AND o.product=c.product AND o.currency=c.currency
+          AND a.confirmed_at>=c.clicked) AS converted FROM clicks c
+    ) SELECT product AS Тариф,currency AS Валюта,count(*) AS Нажали,
+      sum(converted) AS Оплатили,round(100.0*avg(converted),1) AS "Конверсия %"
+      FROM buyers GROUP BY product,currency`)
   ]));
 }
 

@@ -41,6 +41,7 @@ describe("атомарная модель бесплатных веток",()=>{
     expect(await releaseCommentBranch(db,"owner","Post_B","t4",now+1001)).toBe(true);
     expect(await reserveCommentBranch(db,"owner","Post_B","t5",now+1001)).toEqual({kind:"reserved"});
     expect(await reserveCommentBranch(db,"owner","Post_C","t6",now+1001)).toEqual({kind:"reserved"});
+    for(const code of ["Post_E","Post_F"])expect((await reserveCommentBranch(db,"owner",code,code,now+1001)).kind).toBe("reserved");
     expect((await reserveCommentBranch(db,"owner","Post_D","t7",now+1001)).kind).toBe("limit");
     expect(await reserveCommentBranch(db,"owner","Post_D","t7",now+121_002)).toEqual({kind:"reserved"});
     expect(await confirmCommentBranch(db,"owner","Post_B","t5",now+121_002)).toBe(false);
@@ -58,13 +59,13 @@ try:
   def job(i):
    con=sqlite3.connect(path,timeout=15)
    barrier.wait()
-   row=con.execute(sys.argv[1],(owner,'Post_X' if same else 'Post_'+str(i),'token'+str(i),121000,owner,1000,3,1000)).fetchone()
+   row=con.execute(sys.argv[1],(owner,'Post_X' if same else 'Post_'+str(i),'token'+str(i),121000,owner,1000,5,1000)).fetchone()
    con.commit();con.close();return bool(row)
   with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool: return list(pool.map(job,range(12)))
- assert sum(race('different',False))==3
+ assert sum(race('different',False))==5
  assert sum(race('same',True))==1
  c=sqlite3.connect(path)
- assert c.execute("select count(*) from commerce_comment_branches where owner_id='different'").fetchone()[0]==3
+ assert c.execute("select count(*) from commerce_comment_branches where owner_id='different'").fetchone()[0]==5
  assert c.execute("select count(*) from commerce_comment_branches where owner_id='same'").fetchone()[0]==1
  c.close();print('ok')
 finally: os.unlink(path)
@@ -76,9 +77,9 @@ finally: os.unlink(path)
   });
 });
 
-it("releases all three branches at midnight UTC+3",async()=>{
+it("releases all five branches at midnight UTC+3",async()=>{
  const db=fixture(),start=Date.parse("2026-12-21T20:59:00Z");
- for(const post of ["Post_A","Post_B","Post_C"]){
+ for(const post of ["Post_A","Post_B","Post_C","Post_E","Post_F"]){
    await reserveCommentBranch(db,"user",post,post,start);
    await confirmCommentBranch(db,"user",post,post,start+100);
  }

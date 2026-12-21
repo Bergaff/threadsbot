@@ -7,7 +7,7 @@ const right=(product:CommerceProduct, authorId?:string, extra:Partial<CommerceEn
 describe("новый каталог изолирован от действующих продаж",()=>{
   it("содержит точные цены в копейках и экспериментальные условия",()=>{
     expect(Object.values(COMMERCE_CATALOG).map(x=>x.amountMinor)).toEqual([2900,4900,5900,9900,14900]);
-    expect(COMMERCE_POLICY).toMatchObject({freePosts:30,freeCommentBranches:3,commentWindowSeconds:86400,watchPollSeconds:21600});
+    expect(COMMERCE_POLICY).toMatchObject({freePosts:30,freeCommentBranches:5,commentWindowSeconds:86400,watchPollSeconds:21600});
     expect(COMMERCE_CATALOG.premium).toMatchObject({durationSeconds:2592000,watchSlots:5,exportCount:5,autoRenew:false});
     expect(COMMERCE_CATALOG.day).toMatchObject({durationSeconds:86400,exportCount:0,watchSlots:0,commentsUnlimited:true});
     expect(PLANS.map(p=>p.rub)).toEqual([39,129,299,890]);

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 const source = `
 import {settle,activate,rights,limitedComments,storeApi,account,snapshot} from './src/store'
 import {createCommerceSession,recoverCommerceSession,commerceSessionCookie} from './src/commerceSession'
-import {freeDepth,completePage} from './src/storeReading'
+import {adFree} from './src/storeReading'
 import {commerceTermsSnapshot} from './src/commerceCatalog'
 import {watchBot,runStore} from './src/storeWatch'
 import {starUpdate} from './src/storeStars'
@@ -14,28 +14,14 @@ export default {async fetch(request,env){
 const check=(v,name)=>{if(!v)throw Error(name)}
 const db=env.DB,s=(q,...a)=>db.prepare(q).bind(...a)
 const {ownerId:user,sessionToken}=await createCommerceSession(db,Date.now())
-const midnight=Date.parse('2026-12-21T21:00:00Z')
-await db.prepare("DROP TABLE IF EXISTS store_reading").run()
-const depth=(t,a='author')=>freeDepth(db,user,a,t)
-check(await depth(midnight-1)===30,'first page')
-await completePage(db,user,'author',30,midnight-1)
-check(await depth(midnight-1)===30&&await depth(midnight)===60,'midnight')
-check(await depth(midnight+86400000*10)===60,'no idle accumulation')
-check(await depth(midnight,'another')===30,'separate profile')
-await completePage(db,user,'author',60,midnight)
-await completePage(db,user,'author',90,midnight+1)
-check(await depth(midnight+1)===60,'one page per day')
-check(await depth(midnight+86400000)===90,'third page')
-await completePage(db,user,'author',90,midnight+86400000)
-check(await depth(midnight+2*86400000)===100,'max depth')
 const cookie=commerceSessionCookie(sessionToken).split(';')[0]
 const req=(code)=>new Request('https://x.test/api/comments/a/1?code='+code,{headers:{cookie}})
 const api=async (action,product,author)=>storeApi(new Request('https://x.test/store/api',{method:'POST',headers:{cookie,origin:'https://x.test','Content-Type':'application/json'},body:JSON.stringify({action,product,author})}),env)
 const good=()=>Promise.resolve(Response.json({ok:true,comments:['one']}))
 check((await api('status')).ok,'status')
 await limitedComments(req('empty'),env,async()=>Response.json({ok:true,comments:[]}))
-for(const code of ['first','first','second','third'])check((await limitedComments(req(code),env,good)).ok,'allowed')
-check((await limitedComments(req('fourth'),env,good)).status===402,'quota')
+for(const code of ['first','first','second','third','fourth','fifth'])check((await limitedComments(req(code),env,good)).ok,'allowed')
+check((await limitedComments(req('sixth'),env,good)).status===402,'quota')
 await s("INSERT INTO commerce_watch_links VALUES(?,?,?)",user,123,Date.now()).run()
 const now=new Date().toISOString()
 const posts=snapshot("author",[{id:"first",text:"first"}])
@@ -54,7 +40,7 @@ for(const p of ['history','day','export','watch','premium']){
  check(!(await rights(db,user,'other')).history,'author scope')
  }
  if(p==='day'){
- check((await limitedComments(req('fourth'),env,good)).ok,'paid access')
+ check((await limitedComments(req('sixth'),env,good)).ok,'paid access')
  await settle(env,{...event,status:'refunded'},false)
  await settle(env,event,false)
  check(!(await rights(db,user,'other')).all,'refund replay')
@@ -108,6 +94,7 @@ check(!(await s('PRAGMA foreign_key_check').all()).results.length,'references in
 check((await s('SELECT COUNT(*) AS n FROM commerce_orders').first()).n===6,'orders retained')
 check((await s('SELECT COUNT(*) AS n FROM commerce_payment_charges').first()).n===6,'charges retained')
 check((await rights(db,other.ownerId,'a')).all,'Stars retained')
+check(await adFree(db,other.ownerId),'Premium removes ads')
 const en=await createCommerceSession(db,Date.now())
 const buy=async(currency,amountMinor)=>storeApi(new Request('https://x.test/store/api',{method:'POST',headers:{cookie:commerceSessionCookie(en.sessionToken).split(';')[0],origin:'https://x.test','Content-Type':'application/json'},body:JSON.stringify({action:'buy',product:'day',method:'web',lang:'en',currency,amountMinor})}),config)
 check((await buy('RUB','4900')).status===409,'old quote blocked')
@@ -128,6 +115,7 @@ await settle(config,evt,false)
 await settle(config,evt,false)
 check(!(await resume(en.sessionToken)).ok,'paid order closed')
 check((await rights(db,en.ownerId,'a')).all,'access in EUR')
+check(!await adFree(db,en.ownerId),'day pass is not Premium')
 check((await s("SELECT count(*) n FROM commerce_payment_charges WHERE currency='EUR' AND amount_minor=129").first()).n===1,'one charge')
 await settle(config,{...evt,status:'refunded'},false)
 await settle(config,evt,false)
@@ -169,6 +157,7 @@ const paidUpdate={message:{...msg,successful_payment:payment}}
 await starUpdate(starEnv,paidUpdate,bot)
 await starUpdate(starEnv,paidUpdate,bot)
 check((await rights(db,starSession.ownerId,'a')).all,'active stars purchase')
+check((await salesPage()).includes('Конверсия %</th></tr><tr><td>day</td><td>XTR</td><td>1</td><td>1</td><td>100</td>'),'deduplicated conversion')
 await starUpdate(starEnv,{message:{...msg,refunded_payment:payment}},bot)
 await starUpdate(starEnv,paidUpdate,bot)
 check(!(await rights(db,starSession.ownerId,'a')).all,'refunded stars purchase remains revoked')

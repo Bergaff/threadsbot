@@ -94,7 +94,9 @@ export async function storeAdmin(req: Request, env: Env) {
   }
   const eur = await euroReady(env.DB);
   const funnel = await funnelReport(env.DB).catch(()=>null);
-  const funnelHtml = funnel ? `<h2>Путь к оплате за 7 дней</h2>
+  const funnelHtml = funnel ? `<h2>Путь к оплате за 14 дней</h2>
+  <p>Доля покупателей, у которых после выбора способа оплаты зарегистрирован платёж за тот же тариф в той же валюте. Возвраты показаны отдельно.</p>
+  ${table(funnel[2].results)}
   <p>Уникальные покупатели на каждом этапе по тарифу и валюте. Переход означает нажатие для открытия кассы или бота. Оплату и выдачу подтверждает сервер.</p>
   ${table(funnel[0].results)}
   <details open><summary>Действия покупателей · последние 200 записей</summary>
@@ -143,7 +145,7 @@ ${Object.values(catalog).filter(item=>item.product!=="export")
       "</form>",
   )
   .join("")}
-${funnelHtml}${checks}<h2>Заказы за 7 дней</h2>${table(orders.results)}<h2>Ожидание, ошибки и возвраты</h2>${table(issues.results)}<h2>Уведомления</h2>${table(watch.results)}<h2>Показы и прежние клики за 7 дней</h2><p>События интерфейса, без проверки уникальности.</p>${table(traffic.results)}</html>`,
+${funnelHtml}${checks}<h2>Заказы за 7 дней</h2>${table(orders.results)}<h2>Ожидание, ошибки и возвраты</h2>${table(issues.results)}<h2>Уведомления</h2>${table(watch.results)}<h2>Показы и выбор тарифа за 7 дней</h2><p>view — показ, select — выбор тарифа, click — клики прежних версий. Повторы учитываются.</p>${table(traffic.results)}</html>`,
     {
       headers: {
         "content-type": "text/html;charset=utf-8",

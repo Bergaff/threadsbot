@@ -8,14 +8,14 @@ export function storePanel(author: string, lang: string, limited=true) {
           day: "Все профили и комментарии · 24 ч",
           watch: "Следить в Telegram · 30 дней",
           export: "Выгрузка публикаций",
-          premium: "Premium · 30 дней · 5 авторов",
+          premium: "Premium · 30 дней без рекламы · уведомления о 5 авторах",
         }
       : {
           history: "Up to 100 posts · 24h",
           day: "All profiles and comments · 24h",
           watch: "Telegram alerts · 30 days",
           export: "Post export",
-          premium: "Premium · 30 days · 5 authors",
+          premium: "Premium · 30 days without ads · alerts for 5 authors",
         };
   return `<div id="store-toolbar" style="display:flex;flex-wrap:wrap;gap:8px;margin:12px 0">
 <button class="btn-sharp" onclick="shopOpen('prices')">${lang === "ru" ? "Тарифы" : "Pricing"}</button>
@@ -61,16 +61,16 @@ async function call(action,data={}){
 }
 let initializing
 window.shopInit=()=>initializing||(initializing=call('init').then(()=>{sessionStorage.removeItem('storeRecovery')}).catch(e=>{initializing=null;throw e}))
-window.shopRead=count=>{
- if(${limited}&&count>0&&count<100&&count%${COMMERCE_POLICY.freePosts}===0)window.shopInit().then(()=>call('read',{count:String(count)})).catch(()=>{})
-}
-modal.addEventListener('close',()=>body.replaceChildren())
-window.shopOpen=async function(mode,retry){
+let countdown
+function stopTimer(){clearInterval(countdown);countdown=undefined}
+modal.addEventListener('close',()=>{stopTimer();body.replaceChildren()})
+window.shopOpen=async function(mode,retry,selected){
+ stopTimer()
  if(!modal.open)modal.showModal()
  body.replaceChildren();line(tr('Загрузка…','Loading…'))
  try{
  await window.shopInit()
- const v=await call('status')
+ const v={web:[],stars:{},...await call('status')}
  body.replaceChildren()
  function showCode(code){
    body.replaceChildren()
@@ -78,17 +78,31 @@ window.shopOpen=async function(mode,retry){
    line(code).style.userSelect='all'
    button(tr('Закрыть код','Hide code'),()=>shopOpen('account'))
  }
- const depth=v.freeDepth||${COMMERCE_POLICY.freePosts}
- if(mode==='comments')line(tr('Бесплатно доступны 3 ветки в день. Повторное чтение в тот же день бесплатно.','Read 3 threads per day. Reopening them on the same day is free.'))
- if(mode==='history'){
-   line(tr('Сегодня бесплатно доступны первые '+depth+' постов этого автора. Сразу открыть до 100 можно по тарифу «История».','Today you can read the first '+depth+' posts by this author for free. Unlock up to 100 now with History.'))
-   retry=v.resetAt||retry
-   if(retry)window.historyRetryAt=retry
+ const depth=${COMMERCE_POLICY.freePosts}
+ if(mode==='comments'){
+   line(tr('Сегодня вы открыли 5 бесплатных веток. Их можно читать повторно.','You opened 5 free threads today. You can still read them again.'))
+   const timer=line('')
+   const reset=Number(retry||v.resetAt)
+   function tick(){
+     const left=Math.max(0,Math.ceil((reset-Date.now())/1000))
+     if(!left){
+       stopTimer()
+       timer.textContent=tr('Лимит обновился. Откройте комментарии ещё раз.','Your limit has reset. Reopen the comments.')
+       return
+     }
+     const clock=[Math.floor(left/3600),Math.floor(left/60)%60,left%60].map(n=>String(n).padStart(2,'0')).join(':')
+     timer.textContent=tr('Ещё 5 веток через ','5 more threads in ')+clock
+   }
+   if(reset){countdown=setInterval(tick,1000);tick()}
  }
- if(${limited}&&mode==='prices')line(tr('До 30 дополнительных постов каждого автора в день. Сброс в 00:00 по Минску и Москве.','Up to 30 additional posts per author each day. Limits reset at midnight UTC+3.'))
- if(retry)line(tr('Лимит обновится ','Limit resets ')+when(retry))
+ if(mode==='history'){
+   line(tr('Хотите читать дальше?','Want to keep reading?')).style.fontWeight='700'
+   line(tr('Вы прочитали 30 последних постов @','You reached the 30 latest posts by @')+author+'. '+tr('Откройте до 100 доступных публикаций этого автора.','Unlock up to 100 available posts by this author.'))
+ }
+ if(${limited}&&mode==='prices')line(tr('Бесплатно доступны 30 последних постов каждого автора и 5 веток комментариев в день.','Read the 30 latest posts per author and 5 comment threads per day for free.'))
  const premium=v.plans.some(p=>p.product==='premium')
  function pay(r,p,label,currency){
+ stopTimer()
  if(!r.sent){track(p,currency,'redirect');location.assign(r.url);return}
  body.replaceChildren()
  line(label)
@@ -164,20 +178,22 @@ window.shopOpen=async function(mode,retry){
      token=(await call('link',{product:'watch'})).startParameter
      sessionStorage.setItem(key,token)
    }
+   stopTimer()
    body.replaceChildren()
    line(label)
    line(tr('Откройте бота, нажмите «Старт» и подтвердите привязку. Вернитесь в эту вкладку и введите 6 цифр из бота. Привязка бесплатна.','Open the bot, tap Start and confirm linking. Return to this tab and enter the six digits from the bot. Linking is free.'))
    const a=document.createElement('a');a.textContent=tr('Открыть Telegram','Open Telegram');a.className='btn-sharp';a.href='https://t.me/threadsreaderbot?start='+token;a.target='_blank';a.rel='noopener noreferrer';body.appendChild(a)
    const input=document.createElement('input');input.type='text';input.inputMode='numeric';input.maxLength=6;input.autocomplete='one-time-code';input.placeholder=tr('Код из Telegram','Telegram code');input.style.cssText='display:block;width:100%;padding:10px;margin-top:12px;box-sizing:border-box;font-size:16px';body.appendChild(input)
-   button(tr('Подтвердить код','Confirm code'),async()=>{await call('confirm',{code:input.value.trim(),token});track(p,currency,'linked');sessionStorage.removeItem(key);await shopOpen(mode,retry)})
+   button(tr('Подтвердить код','Confirm code'),async()=>{await call('confirm',{code:input.value.trim(),token});track(p,currency,'linked');sessionStorage.removeItem(key);await shopOpen(mode,retry,p)})
    button(tr('Получить новую ссылку','Get a new link'),()=>{sessionStorage.removeItem(key);return connect(label,p,currency)})
    button(tr('Назад','Back'),()=>shopOpen(mode,retry))
  }
- if(!v.linked&&(sessionStorage.getItem(key)||premium&&['prices','watch'].includes(mode)))button(tr('Подключить Telegram','Connect Telegram'),()=>connect('Telegram'))
+ if(!v.linked&&premium&&['prices','watch'].includes(mode))button(tr('Подключить Telegram','Connect Telegram'),()=>connect('Telegram'))
  line(tr('Разовая оплата, без автопродления.','One-time payment. No automatic renewal.'))
  if(lang==='en'&&!v.web.length)line('Card payments are currently unavailable.')
+ if(v.web.length&&Object.keys(v.stars).length&&!premium)line(tr('После выбора тарифа можно оплатить картой или Telegram Stars.','Choose a plan, then pay by card or Telegram Stars.'))
  if(mode==='prices'&&v.count<=depth)line(tr('История доступна, когда найдено больше '+depth+' постов.','History becomes available once more than '+depth+' posts are found.'))
- const list=mode==='prices'?['history','day','premium','watch']:mode==='history'?['history','day','premium']:mode==='comments'?['day','premium']:[mode]
+ const list=mode==='prices'?['history','day','watch','premium']:mode==='history'?['history','day']:mode==='comments'?['day']:[mode]
  for(const p of list){
  const order=(v.orders||[]).find(o=>pending(o)&&o.product===p&&(!o.author_id||o.author_id===author))
  const localCurrency=lang==='ru'?'RUB':'EUR'
@@ -185,7 +201,15 @@ window.shopOpen=async function(mode,retry){
  if(p==='history'&&!(v.count>depth))continue
  if(premium&&p==='watch'&&v.linked)button(tr('Использовать Premium','Use Premium'),async()=>{await call('use',{product:p});await shopOpen('account')})
  if(premium||!v.active.includes(p)||v.plans.some(x=>x.product===p&&(!x.author_id||x.author_id===author)||p==='history'&&x.product==='day'))continue
- call('metric',{product:p,event:'view'}).catch(()=>{})
+ const card=v.web.includes(p)&&(!v.webCurrency||v.webCurrency===localCurrency)
+ const hasStars=!!v.stars[p]
+ if(!card&&!hasStars)continue
+ function methods(){
+ stopTimer()
+ body.replaceChildren()
+ line(names[p]+(terms[p].authorBound?' · @'+author:'')).style.fontWeight='700'
+ if(p==='watch'||p==='premium')line(tr('Уведомления о новых публикациях приходят в Telegram. Проверяем примерно раз в 6 часов.','Get new post alerts in Telegram. We check about every 6 hours.'))
+ line(tr('Выберите способ оплаты. Без автопродления.','Choose a payment method. No automatic renewal.'))
  for(const method of ['web','stars']){
  if(method==='web'&&!v.web.includes(p)||method==='stars'&&!v.stars[p])continue
  if(method==='web'&&v.webCurrency&&v.webCurrency!==localCurrency)continue
@@ -193,7 +217,7 @@ window.shopOpen=async function(mode,retry){
  if(order&&order.currency===currency)continue
  const amountMinor=currency==='EUR'?eurCents[p]:currency==='XTR'?v.stars[p]:terms[p].amountMinor
  const label=names[p]+' · '+money(amountMinor,currency)
- const choice=button(label,async()=>{
+ const choice=button((method==='web'?tr('Картой','Card'):'Telegram Stars')+' · '+money(amountMinor,currency),async()=>{
  track(p,currency,'click')
  try{
  if(order){
@@ -220,8 +244,22 @@ window.shopOpen=async function(mode,retry){
  })
  if(method==='stars')choice.dataset.stars=p
  }
+ line(tr('Код восстановления необязателен. Получите его в «Моих покупках» перед сменой браузера.','Recovery codes are optional. Get one in My purchases before switching browsers.'))
+ button(tr('Назад','Back'),()=>shopOpen(mode,retry))
+ button(tr('Мои покупки','My purchases'),()=>shopOpen('account'))
  }
- line(tr('Код восстановления необязателен. Получить его можно в «Моих покупках» до смены браузера или очистки cookies.','Recovery codes are optional. Get one in My purchases before switching browsers or clearing cookies.'))
+ if(order&&(order.currency==='XTR'||order.currency===localCurrency))continue
+ if(selected===p){methods();return}
+ call('metric',{product:p,event:'view'}).catch(()=>{})
+ const price=card?money(localCurrency==='EUR'?eurCents[p]:terms[p].amountMinor,localCurrency):money(v.stars[p],'XTR')
+ const title=p==='history'?tr('Открыть историю · 24 ч','Unlock history · 24h'):p==='day'&&mode==='comments'?tr('Все комментарии и профили · 24 ч','All comments and profiles · 24h'):names[p]
+ const plan=button(title+' · '+price,()=>{call('metric',{product:p,event:'select'}).catch(()=>{});methods()})
+ plan.dataset.plan=p
+ if((mode==='history'&&p==='history')||(mode==='comments'&&p==='day')||mode==='watch')plan.classList.add('btn-sharp-primary')
+ }
+ if(mode==='comments'||mode==='history'||mode==='watch')button(tr('Другие тарифы','Other plans'),()=>shopOpen('prices'))
+ if(mode==='comments')button(tr('Продолжить бесплатно','Keep reading for free'),()=>modal.close())
+ if(mode==='history')button(tr('Остаться на бесплатном тарифе','Keep reading for free'),()=>modal.close())
  button(tr('Мои покупки','My purchases'),()=>shopOpen('account'))
  }catch(err){showError(err)}
 }

@@ -56,9 +56,13 @@ it.each(["ru","en"] as const)("shows card and Telegram prices before linking (%s
     await (window as any).shopOpen("prices");
     const buttons=Array.from(modal.querySelectorAll("button"));
     expect(modal.textContent).not.toMatch(/35 Stars|59 ₽|€1.49|CSV|HTML/)
-    for(const price of ["20 Stars","30 Stars","60 Stars","90 Stars",...(lang==="ru"?["29 ₽","49 ₽","99 ₽","149 ₽"]:["€1.00","€1.29","€1.99","€2.99"])])
+    expect(modal.querySelectorAll('[data-plan]')).toHaveLength(4)
+    expect(modal.textContent).not.toContain("20 Stars")
+    for(const price of (lang==="ru"?["29 ₽","49 ₽","99 ₽","149 ₽"]:["€1.00","€1.29","€1.99","€2.99"]))
       expect(buttons.some(b=>b.textContent?.endsWith(price))).toBe(true);
-    buttons.find(b=>b.textContent?.endsWith("20 Stars"))!.click();
+    modal.querySelector<HTMLButtonElement>('[data-plan="history"]')!.click();
+    expect(modal.textContent).toContain("20 Stars");
+    modal.querySelector<HTMLButtonElement>('[data-stars="history"]')!.click();
     await vi.waitFor(()=>expect(modal.querySelector("a")?.href).toBe("https://t.me/threadsreaderbot?start=test"));
     expect(modal.querySelector("input")?.maxLength).toBe(6);
   } finally {
@@ -122,6 +126,7 @@ it.each(["ru","en"] as const)("hides internal profile errors and goes straight t
  new Function("fetch","confirm",js.split("</script>")[0])(fetch,confirm);
  try{
    await (window as any).shopOpen("prices");
+   modal.querySelector<HTMLButtonElement>('[data-plan="day"]')!.click();
    for(const price of [lang==="ru"?"49 ₽":"€1.29","30 Stars"]){
      Array.from(modal.querySelectorAll("button")).find(b=>b.textContent?.endsWith(price))!.click();
      await vi.waitFor(()=>expect(modal.textContent).toContain(lang==="ru"?"Ой, что-то пошло":"Oops, something went"));
@@ -157,10 +162,14 @@ it.each(["en","ru"] as const)("keeps old foreign invoices out of %s prices and c
  new Function("fetch",js.split("</script>")[0])(fetch);
  try{
    const open=(window as any).shopOpen;
-   const click=()=>Array.from(modal.querySelectorAll("button")).find(b=>b.textContent?.endsWith(en?"€1.29":"49 ₽"))!.click();
+   const click=()=>{
+     modal.querySelector<HTMLButtonElement>('[data-plan="day"]')!.click();
+     expect(modal.textContent).toContain("30 Stars");
+     Array.from(modal.querySelectorAll("button")).find(b=>b.textContent?.endsWith(en?"€1.29":"49 ₽"))!.click();
+   };
    await open("prices");
    expect(modal.textContent).not.toMatch(en?/RUB|₽/:/€/);
-   for(const price of ["30 Stars","90 Stars",en?"€2.99":"149 ₽"])expect(modal.textContent).toContain(price);
+   for(const price of [en?"€1.29":"49 ₽",en?"€2.99":"149 ₽"])expect(modal.textContent).toContain(price);
    click();
    await vi.waitFor(()=>expect(calls.some(c=>c.event==="blocked")).toBe(true));
    expect(calls.some(c=>c.action==="buy")).toBe(false);
@@ -189,6 +198,7 @@ it("replaces repeated checkout errors with a single Stars suggestion",async()=>{
  new Function("fetch",js.split("</script>")[0])(fetch);
  try{
    await (window as any).shopOpen("prices");
+   modal.querySelector<HTMLButtonElement>('[data-plan="day"]')!.click();
    const card=Array.from(modal.querySelectorAll("button")).find(b=>b.textContent?.endsWith("€1.29"))!;
    for(let i=0;i<3;i++){
      card.click();
@@ -197,4 +207,33 @@ it("replaces repeated checkout errors with a single Stars suggestion",async()=>{
    expect(modal.querySelectorAll('[role="alert"]')).toHaveLength(1);
    expect(modal.querySelector('[role="alert"]')?.textContent).toContain('Telegram Stars');
  }finally{document.body.replaceChildren();delete (window as any).shopOpen;delete (window as any).shopInit}
+});
+
+it("counts down to midnight, offers a day pass first and creates no order on plan selection",async()=>{
+ vi.useFakeTimers();
+ const {storePanel}=await import("../src/storeUi");
+ const [markup,js]=storePanel("author","ru").split("<script>");
+ document.body.innerHTML=markup;
+ const modal=document.querySelector("dialog")!;
+ modal.showModal=()=>{modal.open=true};
+ const calls:string[]=[];
+ const fetch=async(_:string,init:RequestInit)=>{
+   calls.push(JSON.parse(String(init.body)).action);
+   return {json:async()=>({ok:true,plans:[],orders:[],active:["day","premium"],web:["day","premium"],stars:{day:30,premium:90},webCurrency:"RUB"})};
+ };
+ new Function("fetch",js.split("</script>")[0])(fetch);
+ try{
+   await (window as any).shopOpen("comments",Date.now()+2000);
+   expect(modal.textContent).toContain("00:00:02");
+   expect(modal.querySelectorAll("[data-plan]")).toHaveLength(1);
+   await vi.advanceTimersByTimeAsync(1000);
+   expect(modal.textContent).toContain("00:00:01");
+   await vi.advanceTimersByTimeAsync(1000);
+   expect(modal.textContent).toContain("Лимит обновился");
+   modal.querySelector<HTMLButtonElement>('[data-plan="day"]')!.click();
+   expect(modal.textContent).toContain("30 Stars");
+   expect(calls).not.toContain("buy");
+ }finally{
+   vi.useRealTimers();document.body.replaceChildren();delete (window as any).shopOpen;delete (window as any).shopInit;
+ }
 });

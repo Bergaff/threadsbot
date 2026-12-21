@@ -1,5 +1,5 @@
 /** Экспериментальный каталог изолирован от старых PLANS. Доступность проверяет store.offers. */
-export const COMMERCE_POLICY_VERSION = "2026-12-21-v3" as const;
+export const COMMERCE_POLICY_VERSION = "2026-12-21-v4" as const;
 export type CommerceProduct = "history" | "day" | "export" | "watch" | "premium";
 export type OfferChannel = "web" | "telegram";
 export interface CommerceTerms {
@@ -18,7 +18,7 @@ const DAY = 86_400;
 export const COMMERCE_POLICY = Object.freeze({
   version: COMMERCE_POLICY_VERSION,
   freePosts: 30,
-  freeCommentBranches: 3,
+  freeCommentBranches: 5,
   commentWindowSeconds: DAY,
   watchPollSeconds: 6 * 3600,
   linkingLifetimeSeconds: 600,

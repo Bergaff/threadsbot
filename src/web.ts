@@ -1898,7 +1898,7 @@ function renderNoticeBar(env: Env, lang: Lang, username?: string, isPremium = fa
   if (isPremium) {
     return `
       <div class="notice-bar premium-notice">
-        <span>${lang === 'en' ? 'Premium Active - Ad-free unlimited browsing' : 'Премиум активен - Без рекламы и ограничений'}</span>
+        <span>${lang === 'en' ? 'Premium · Ad-free browsing' : 'Премиум активен · Без рекламы'}</span>
       </div>
     `;
   }
@@ -2805,9 +2805,8 @@ export function renderProfilePage(
     })();
     var isLoaded = ${hasData ? "true" : "false"};
     var isStale = ${isStale ? "true" : "false"};
-    var historyAvailable = false, historyRetryAt = 0;
+    var historyAvailable = false;
     var loadedPostCount = ${posts.length};
-    if (window.shopRead) window.shopRead(loadedPostCount);
     var currentProfile = ${JSON.stringify(initialData?.profile ? { displayName: initialData.profile.displayName || "", avatar: initialData.profile.avatar || "" } : null).replace(/</g, "\\u003c")};
     var moreBusy = false;
     var moreExhausted = ${initialData && (initialData as any).endReached === true && (initialData as any).source !== "http" ? "true" : "false"};
@@ -3416,8 +3415,6 @@ export function renderProfilePage(
             loadedPostCount = (res.posts || []).length;
             var moreSec = document.getElementById('loadMoreSection');
             if (moreSec && loadedPostCount) moreSec.style.display = 'block';
-            if (window.shopRead) window.shopRead(loadedPostCount);
-            historyRetryAt=res.retryAt||0;
             historyAvailable = !!res.historyAvailable;
             if (historyAvailable) setMoreButton('history');
             if (res.endReached === true && res.source !== 'http') { moreExhausted = true; setMoreButton('done'); }
@@ -3504,7 +3501,6 @@ export function renderProfilePage(
 
     function loadMorePosts() {
       if (moreBusy || moreExhausted) return;
-      if (historyAvailable && typeof historyRetryAt!=='undefined' && historyRetryAt && Date.now()>=historyRetryAt) historyAvailable=false;
       if (historyAvailable && window.shopOpen) { window.shopOpen('history'); return; }
       moreBusy = true;
       setMoreButton('busy');
@@ -3529,10 +3525,8 @@ export function renderProfilePage(
           if (fresh.length) {
             renderPostsClient(fresh, data.profile || currentProfile, loadedPostCount);
             loadedPostCount += fresh.length;
-            if(window.shopRead)window.shopRead(loadedPostCount);
           }
           if (data.historyAvailable && window.shopOpen) {
-            historyRetryAt=data.retryAt||0;
             historyAvailable=true;
             setMoreButton('history');
           } else if (data.hasMore === false) {
