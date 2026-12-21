@@ -558,6 +558,8 @@ export function starsPlanFor(payload: string, amount: number): { days: number } 
   const days = m ? Number(m[1]) : 0;
   const plan = planByDays(days);
   if (plan && amount >= plan.stars) return { days: plan.days };
+  // Honour invoices issued before pr148 for their full original duration.
+  if ((days===30 && amount===75) || (days===90 && amount===175) || (days===365 && amount===500)) return {days};
   if (LEGACY_STARS[days] && amount >= LEGACY_STARS[days]) return { days };
   // Нестандартный payload - по сумме (самый длинный тариф, который покрывает оплата)
   const byAmount = [...PLANS].reverse().find((p) => amount >= p.stars);

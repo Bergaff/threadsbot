@@ -72,7 +72,9 @@ describe("plans", () => {
     expect(starsPlanFor("sub_1_3", 25)).toEqual({ days: 3 });
     expect(starsPlanFor("sub_1_7", 49)).toEqual({ days: 7 });
     expect(starsPlanFor("sub_1_30", 149)).toEqual({ days: 30 });
-    expect(starsPlanFor("weird", 80)).toEqual({ days: 30 });
+    expect(starsPlanFor("sub_1_30",75)).toEqual({days:30});
+    expect(starsPlanFor("sub_1_365",500)).toEqual({days:365});
+    expect(starsPlanFor("weird", 80)).toEqual({ days: 3 });
     expect(starsPlanFor("sub_1_365", 10)).toBeUndefined();
   });
 });
@@ -183,13 +185,15 @@ describe("bot payments", () => {
   }
   const from = { id: 42, is_bot: false, first_name: "U", language_code: "ru" };
 
-  it("deep link buy_quarter_stars sends a 175-star invoice for 90 days", async () => {
+  it.each([["trial",3,25],["month",30,90],["quarter",90,210],["year",365,590]] as const)(
+    "issues and recognizes the %s Stars invoice", async (id,days,price) => {
     const calls = tgMock();
     const { env } = makeEnv();
-    await new Bot(env).update({ update_id: 1, message: { message_id: 1, chat: { id: 42 }, from, text: "/start buy_quarter_stars" } } as any);
+    await new Bot(env).update({ update_id: 1, message: { message_id: 1, chat: { id: 42 }, from, text: "/start buy_"+id+"_stars" } } as any);
     const inv = calls.find((c) => c.method === "sendInvoice")!;
-    expect(inv.body.payload).toBe("sub_42_90");
-    expect(inv.body.prices[0].amount).toBe(175);
+    expect(inv.body.payload).toBe("sub_42_"+days);
+    expect(inv.body.prices[0].amount).toBe(price);
+    expect(starsPlanFor(inv.body.payload,price)).toEqual({days});
   });
 
   it("legacy subscription links now offer Stars", async () => {

@@ -1,3 +1,4 @@
+import {planById} from "./plans";
 export interface Env {
   STORE_ENABLED?:string;
   STORE_STARS?:string;
@@ -89,11 +90,11 @@ export interface Env {
 
 export const LIMITS = {
   // Цены тарифов живут в src/plans.ts (PLANS). Здесь - только совместимость со старым кодом.
-  priceStarsMonth: 75,
+  priceStarsMonth: planById('month')!.stars,
   priceStarsWeek: 49,
   priceCryptoUsdMonth: 1.49,
   priceCryptoUsdWeek: 1.0,
-  priceStars: 75,
+  priceStars: planById('month')!.stars,
   priceCryptoUsd: 1.49,
   subscriptionDays: 30,
   subscriptionDaysWeek: 7,

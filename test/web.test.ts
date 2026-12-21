@@ -670,16 +670,16 @@ describe("Web Viewer SSR & Routing", () => {
       const termsHtml = await renderTermsPage("ru", "https://threadsviewer.online").text();
       expect(termsHtml).toContain("Добровольные пожертвования");
       expect(termsHtml).toContain("не открывает никаких функций");
-      expect(termsHtml).toContain("75 Stars");
-      expect(termsHtml).toContain("500 Stars");
+      expect(termsHtml).toContain("90 Stars");
+      expect(termsHtml).toContain("590 Stars");
       expect(termsHtml).toContain('href="/donate?lang=ru"');
       expect(termsHtml).not.toContain("отключение рекламы");
       expect(termsHtml).toContain('threadsreaderbot');
 
       const termsEnHtml = await renderTermsPage("en", "https://threadsviewer.online").text();
       expect(termsEnHtml).toContain('25 Telegram Stars');
-      expect(termsEnHtml).toContain('175 Stars');
-      expect(termsEnHtml).toContain('500 Stars');
+      expect(termsEnHtml).toContain('210 Stars');
+      expect(termsEnHtml).toContain('590 Stars');
       expect(termsEnHtml).toContain("does not unlock any features");
       expect(termsEnHtml).toContain('threadsreaderbot');
 
