@@ -29,3 +29,17 @@ describe("объединение комментариев в одном экзе
     expect(await flights.run("same",async()=>"ok")).toBe("ok");
   });
 });
+
+it("uses independent promises and discards abandoned loads",async()=>{
+ vi.useFakeTimers();
+ try{
+   const flights=new CommentFlights<string>();
+   const owner=flights.run("key",()=>new Promise<string>(()=>{}));
+   const follower=flights.run("key",async()=>"duplicate");
+   expect(follower).not.toBe(owner);
+   const result=expect(follower).rejects.toThrow("timed out");
+   await vi.advanceTimersByTimeAsync(91000);
+   await result;
+   expect(await flights.run("key",async()=>"new")).toBe("new");
+ }finally{vi.useRealTimers()}
+});

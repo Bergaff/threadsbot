@@ -32,16 +32,20 @@ const premiumCount=v=>v.plans.some(p=>p.product==="premium")
 const when=v=>new Date(v).toLocaleString(lang)
 function money(n,c){return c==='EUR'?'€'+(n/100).toFixed(2):c==='XTR'?n+' Stars':n/100+tr(' ₽',' RUB')}
 function line(txt){const e=document.createElement('p');e.textContent=txt;body.appendChild(e);return e}
+class ShopNotice extends Error {}
+function showError(err){
+ line(err instanceof ShopNotice ? err.message : tr('Ой, что-то пошло не так. Проверьте «Мои покупки» или попробуйте позже.','Oops, something went wrong. Check My purchases or try again later.'))
+}
 function button(txt,fn){
  const b=document.createElement('button');b.className='btn-sharp';b.style.cssText='display:block;width:100%;margin:8px 0;white-space:normal;height:auto;padding:10px'
- b.textContent=txt;b.onclick=async()=>{b.disabled=true;try{await fn()}catch(err){line(err.message)}finally{b.disabled=false}};body.appendChild(b)
+ b.textContent=txt;b.onclick=async()=>{b.disabled=true;try{await fn()}catch(err){showError(err)}finally{b.disabled=false}};body.appendChild(b)
 }
 async function call(action,data={}){
  const r=await fetch('/store/api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({author,lang,action,...data})})
  const v=await r.json()
  if(!v.ok&&action==='checkout'&&['expired_invoice','check_status'].includes(v.error))return {closed:v.error}
  if(!v.ok&&v.error==='pending'&&action==='buy')return {pending:true}
- if(!v.ok)throw Error(({price_changed:tr('Цена изменилась. Откройте тарифы заново.','Price changed. Reopen pricing to confirm.'),payment_failed:tr('Не удалось создать счёт. Попробуйте позже.','Could not create the payment. Please try again later.'),short:tr('Пока нет подтверждённых постов сверх ${COMMERCE_POLICY.freePosts}','No confirmed posts beyond ${COMMERCE_POLICY.freePosts}'),refresh_profile:tr('Обновите профиль и повторите','Refresh the profile first'),code:tr('Неверный код или ссылка истекла','Incorrect code or expired link'),pending:tr('Откройте «Мои покупки», чтобы продолжить оплату.','Open My purchases to resume payment.'),check_status:tr('Обновите список покупок.','Refresh your purchases.'),missing_url:tr('Не удалось открыть счёт. Повторите позже или напишите в поддержку /paysupport.','Unable to open checkout. Retry later or contact /paysupport.'),limit:tr('Лимит исчерпан','Limit reached'),already_active:tr('Уже оплачено','Already active')})[v.error]||tr('Действие недоступно. Проверьте покупки.','Unavailable. Check your purchases.'))
+ if(!v.ok)throw new ShopNotice(({price_changed:tr('Цена изменилась. Откройте тарифы заново.','Price changed. Reopen pricing to confirm.'),payment_failed:tr('Не удалось создать счёт. Попробуйте позже.','Could not create the payment. Please try again later.'),short:tr('Пока нет подтверждённых постов сверх ${COMMERCE_POLICY.freePosts}','No confirmed posts beyond ${COMMERCE_POLICY.freePosts}'),refresh_profile:tr('Обновите профиль и повторите','Refresh the profile first'),code:tr('Неверный код или ссылка истекла','Incorrect code or expired link'),pending:tr('Откройте «Мои покупки», чтобы продолжить оплату.','Open My purchases to resume payment.'),check_status:tr('Обновите список покупок.','Refresh your purchases.'),missing_url:tr('Не удалось открыть счёт. Повторите позже или напишите в поддержку /paysupport.','Unable to open checkout. Retry later or contact /paysupport.'),limit:tr('Лимит исчерпан','Limit reached'),already_active:tr('Уже оплачено','Already active')})[v.error]||tr('Действие недоступно. Проверьте покупки.','Unavailable. Check your purchases.'))
  return v
 }
 let initializing
@@ -166,7 +170,6 @@ window.shopOpen=async function(mode,retry){
  const label=names[p]+' · '+money(amountMinor,currency)
  if((p==='watch'||method==='stars')&&!v.linked){button(label,()=>connect(label));continue}
  button(label,async()=>{
- if(!confirm(label+(terms[p].authorBound?' @'+author:'')))return
  call('metric',{product:p,event:'click'}).catch(()=>{})
  const r=await call('buy',{product:p,method,currency,amountMinor:String(amountMinor)})
  if(r.pending)return shopOpen('account')
@@ -177,7 +180,7 @@ window.shopOpen=async function(mode,retry){
  }
  line(tr('Код восстановления необязателен. Получить его можно в «Моих покупках» до смены браузера или очистки cookies.','Recovery codes are optional. Get one in My purchases before switching browsers or clearing cookies.'))
  button(tr('Мои покупки','My purchases'),()=>shopOpen('account'))
- }catch(err){line(err.message)}
+ }catch(err){showError(err)}
 }
 if(location.search.includes('purchases=1'))shopOpen('account')
 })()

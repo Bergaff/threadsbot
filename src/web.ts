@@ -1735,7 +1735,9 @@ const I18N = {
     toast_loading: "Загрузка постов...",
     toast_updated: "Посты обновлены",
     toast_all_loaded: "Все посты загружены",
-    toast_error: "Не удалось загрузить",
+    toast_error: "Не удалось загрузить. Попробуйте позже.",
+    profile_error: "Ой, что-то пошло не так",
+    profile_retry: "Попробуйте открыть другой профиль или вернитесь к этому чуть позже.",
     recent_profiles_title: "История просмотров",
     clear_history: "Очистить",
     popular_creators_title: "Популярные авторы",
@@ -1818,7 +1820,9 @@ const I18N = {
     toast_loading: "Loading posts...",
     toast_updated: "Posts updated",
     toast_all_loaded: "All posts loaded",
-    toast_error: "Failed to load",
+    toast_error: "Could not load. Please try again later.",
+    profile_error: "Oops, something went wrong",
+    profile_retry: "Try another profile or come back to this one later.",
     recent_profiles_title: "Recent profiles",
     clear_history: "Clear",
     popular_creators_title: "Popular creators",
@@ -2403,7 +2407,7 @@ export function renderHomePage(
             if (contactEl) contactEl.value = '';
           } else {
             fb.className = 'support-feedback error';
-            fb.innerText = (data && data.error) || errorText;
+            fb.innerText = errorText;
           }
         }
       })
@@ -2567,6 +2571,7 @@ export function renderProfilePage(
     : (lang === "en" ? `@${esc(cleanUser)} on Threads - View without VPN | Threads Viewer` : `@${esc(cleanUser)} в Threads - читать без VPN | Threads Viewer`);
   const ogTitle = targetPost ? `@${esc(cleanUser)}: "${esc(snippet)}"` : (lang === "en" ? `@${esc(cleanUser)} on Threads without VPN` : `@${esc(cleanUser)} в Threads без VPN`);
 
+  const missingProfile = errorMessage === "Profile Not Found in Threads" || errorMessage === "Профиль не найден в Threads";
   let ogDesc = "";
   if (errorMessage) {
     ogDesc = esc(lang === "en"
@@ -2749,9 +2754,9 @@ export function renderProfilePage(
     <div id="loadingBox" class="status-card ${errorMessage ? 'status-card-error' : 'status-card-loading'}" style="${hasData ? "display:none;" : ""}">
       <div class="status-card-header">
         <span class="status-indicator-box"></span>
-        <h3 id="loadingStatusTitle">${errorMessage ? (lang === 'en' ? 'Profile Not Found or Error' : 'Профиль не найден или ошибка') : t.loading_posts}</h3>
+        <h3 id="loadingStatusTitle">${errorMessage ? (missingProfile ? (lang === 'en' ? 'Profile Not Found in Threads' : 'Профиль не найден в Threads') : t.profile_error) : t.loading_posts}</h3>
       </div>
-      <p id="loadingStatusText">${errorMessage ? esc(errorMessage) : (lang === 'en' ? 'Fetching profile, posts and media from Threads servers. This may take a few seconds' : 'Запрашиваем профиль, посты и медиа с серверов Threads. Это занимает несколько секунд')}</p>
+      <p id="loadingStatusText">${errorMessage ? t.profile_retry : (lang === 'en' ? 'Fetching profile, posts and media from Threads servers. This may take a few seconds' : 'Запрашиваем профиль, посты и медиа с серверов Threads. Это занимает несколько секунд')}</p>
       <div id="loadingStatusAction" style="${errorMessage ? 'margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;' : 'display:none;margin-top:14px;'}">
         <button class="btn-sharp btn-sharp-primary" onclick="retryFetchProfile()" style="display:inline-block;">${lang === 'en' ? 'Try Again' : 'Попробовать снова'}</button>
         <a href="https://t.me/${esc(tgUser)}?start=view_${esc(cleanUser)}" target="_blank" rel="noopener" class="btn-sharp" style="display:inline-block;">${lang === 'en' ? 'Open in Telegram' : 'Открыть в Telegram-боте'}</a>
@@ -2872,7 +2877,7 @@ export function renderProfilePage(
             if (contactEl) contactEl.value = '';
           } else {
             fb.className = 'support-feedback error';
-            fb.innerText = (data && data.error) || errorText;
+            fb.innerText = errorText;
           }
         }
       })
@@ -3424,12 +3429,14 @@ export function renderProfilePage(
                 ? (currentLang === 'en' ? 'Private profile' : 'Закрытый профиль')
                 : res.status === 'user_not_found'
                 ? (currentLang === 'en' ? 'Profile Not Found in Threads' : 'Профиль не найден в Threads')
-                : (currentLang === 'en' ? 'Unable to Load Posts' : 'Не удалось загрузить посты');
+                : '${t.profile_error}';
             }
             if (txt) {
               txt.innerText = res.status === 'access_restricted'
                 ? (currentLang === 'en' ? 'Only public posts are available.' : 'Можно читать только публичные посты.')
-                : res.error || (currentLang === 'en' ? 'User does not exist or has set their account to private.' : 'Пользователь не существует или закрыл аккаунт настройками приватности.');
+                : res.status === 'user_not_found'
+                ? (currentLang === 'en' ? 'Check the username or try another profile.' : 'Проверьте имя пользователя или откройте другой профиль.')
+                : '${t.profile_retry}';
             }
             if (action) {
               action.style.display = 'flex';
@@ -3446,8 +3453,8 @@ export function renderProfilePage(
           var txt = document.getElementById('loadingStatusText');
           var action = document.getElementById('loadingStatusAction');
           if (box) box.className = 'status-card status-card-error';
-          if (title) title.innerText = currentLang === 'en' ? 'Connection Error' : 'Ошибка соединения';
-          if (txt) txt.innerText = '${t.toast_error}';
+          if (title) title.innerText = '${t.profile_error}';
+          if (txt) txt.innerText = '${t.profile_retry}';
           if (action) {
             action.style.display = 'flex';
             action.style.gap = '8px';
@@ -3510,7 +3517,7 @@ export function renderProfilePage(
           }
           if (!data || !data.ok) {
             setMoreButton('retry');
-            showToast((data && data.error) || '${t.toast_error}');
+            showToast('${t.toast_error}');
             return;
           }
           var all = Array.isArray(data.posts) ? data.posts : [];

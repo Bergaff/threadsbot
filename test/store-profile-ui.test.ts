@@ -99,3 +99,39 @@ it("resumes a pending invoice from prices and purchases without another buy",asy
    document.body.replaceChildren();
  }
 });
+
+it.each(["ru","en"] as const)("hides internal profile errors and goes straight to checkout (%s)",async lang=>{
+ const internal="This promise was created by a request that has since ended";
+ const page=await renderProfilePage({} as Env,"author",null,internal,lang).text();
+ expect(page).not.toContain(internal);
+ expect(page).not.toContain("res.error");
+ expect(page).toContain(lang==="ru"?"Попробуйте открыть другой профиль":"Try another profile");
+ const {storePanel}=await import("../src/storeUi");
+ const [markup,js]=storePanel("author",lang).split("<script>");
+ document.body.innerHTML=markup;
+ const modal=document.querySelector("dialog")!;
+ modal.showModal=()=>{modal.open=true};
+ const confirm=vi.fn(()=>false);
+ const calls:string[]=[];
+ const fetch=vi.fn(async(_:string,init:RequestInit)=>{
+   const {action}=JSON.parse(String(init.body));
+   calls.push(action);
+   if(action==="buy")throw Error(internal);
+   return {json:async()=>({ok:true,plans:[],orders:[],active:["day"],linked:true,web:["day"],webCurrency:lang==="ru"?"RUB":"EUR",stars:{day:30}})};
+ });
+ new Function("fetch","confirm",js.split("</script>")[0])(fetch,confirm);
+ try{
+   await (window as any).shopOpen("prices");
+   for(const price of [lang==="ru"?"49 ₽":"€1.29","30 Stars"]){
+     Array.from(modal.querySelectorAll("button")).find(b=>b.textContent?.endsWith(price))!.click();
+     await vi.waitFor(()=>expect(modal.textContent).toContain(lang==="ru"?"Ой, что-то пошло":"Oops, something went"));
+   }
+   expect(confirm).not.toHaveBeenCalled();
+   expect(calls.filter(a=>a==="buy")).toHaveLength(2);
+   expect(modal.textContent).not.toContain(internal);
+ }finally{
+   delete (window as any).shopOpen;
+   delete (window as any).shopInit;
+   document.body.replaceChildren();
+ }
+});

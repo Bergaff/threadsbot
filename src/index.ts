@@ -5,7 +5,7 @@ import {runStore, cleanStore} from "./storeWatch";
 import {isolateStoreRequest} from "./cache";
 import { makeRequestMetric, writeRequestMetric, markJoined, markHttpFirst, markCommentRepeat } from "./experimentMetrics";
 import { classifyCommentCache, commentCacheUsable, commentCacheBody, commentCacheTtl, commentRefreshScope, commentToken, type CommentCacheEntry } from "./commentCache";
-import { CommentFlights, commentFlightKey } from "./commentFlights";
+import { RequestFlights, CommentFlights, commentFlightKey } from "./commentFlights";
 import { diagDue, lastCronAt, parseHistory, runDiagnostics, sendDiagToAdmins } from "./diagnostics";
 import { isPostCode } from "./postCode";
 import { handleAdminRoute, verifyAdmin } from "./admin";
@@ -127,7 +127,7 @@ function commentsFlightsFor(env: Env) {
   if (!flights) { flights = new CommentFlights(); commentsFlights.set(env.DB, flights); }
   return flights;
 }
-const inFlightProfileFetches = new Map<string, Promise<{ data: ProfileData | null; status: any; account?: string; error?: string }>>();
+const inFlightProfileFetches = new RequestFlights<Awaited<ReturnType<typeof fetchProfileWithPosts>>>();
 
 function isValidThreadsUsername(u: string): boolean {
   if (!u || u.length < 1 || u.length > 30) return false;
@@ -1045,16 +1045,12 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
 
         const target = profileFetchTarget(have, basePosts.length, limitedProfiles.has(request), MORE_POSTS_STEP, MORE_POSTS_MAX);
         const flightKey = `${username}#more${target}`;
-        let morePromise = inFlightProfileFetches.get(flightKey);
-        if (morePromise) markJoined(request, env.EXPERIMENT_REQUEST_METRICS === "1");
-        if (!morePromise) {
-          ctx.waitUntil(logSystem(env, "info", "api", `[API_MORE] @${username}: догружаем посты (есть ${have}, цель ${target})`).catch(()=>{}));
-          morePromise = fetchProfileWithPosts(env, username, target, { browserPurpose: "more", paginationBase: basePosts });
-          inFlightProfileFetches.set(flightKey, morePromise);
-          morePromise.then(() => inFlightProfileFetches.delete(flightKey), () => inFlightProfileFetches.delete(flightKey));
-        }
+        if (inFlightProfileFetches.has(flightKey)) markJoined(request, env.EXPERIMENT_REQUEST_METRICS === "1");
         try {
-          const fresh = await morePromise;
+          const fresh = await inFlightProfileFetches.run(flightKey, () => {
+            ctx.waitUntil(logSystem(env, "info", "api", `[API_MORE] @${username}: догружаем посты (есть ${have}, цель ${target})`).catch(()=>{}));
+            return fetchProfileWithPosts(env, username, target, { browserPurpose: "more", paginationBase: basePosts });
+          });
           if (!isAdmin) {
             ctx.waitUntil(trackScrape(env, "more", fresh.status, fresh.data?.posts?.length || 0, Date.now() - reqStart, `@${username}`, fresh.error || "").catch(() => {}));
           }
@@ -1188,9 +1184,11 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         }
       }
 
+      const lockScope = `scrape:${username}`;
+      let releaseLock = false;
       try {
         // Устранение дублирующих параллельных запросов (In-flight deduplication)
-        let fetchPromise = inFlightProfileFetches.get(username);
+        let fetchPromise = inFlightProfileFetches.join(username);
         // Итог пишем в лог только у запроса, который реально запустил скрапер,
         // иначе присоединившиеся (API_DEDUP) дублируют строки API_RESULT/API_TRANSIENT.
         const ownsFetch = !fetchPromise;
@@ -1198,8 +1196,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           // Память выше - своя у каждого сервера Cloudflare. Посетители из разных стран попадают на разные
           // серверы, поэтому раньше один и тот же профиль иногда скачивался двумя браузерами одновременно.
           // Блокировка в D1 общая: если профиль уже качает другой сервер - ждём его результат в кеше.
-          const lockScope = `scrape:${username}`;
           const gotLock = await db.tryLock(lockScope, "scrape_lock", SCRAPE_LOCK_TTL_MS).catch(() => true);
+          releaseLock = gotLock;
           if (!gotLock) {
             await logSystem(env, "info", "api", `[API_DEDUP] @${username} уже скачивается другим сервером - ждём результат`);
             const shared = await waitForSharedProfile(db, username, lockScope);
@@ -1215,16 +1213,12 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
             // Чужая загрузка не дала результата за отведённое время - качаем сами
           }
           await logSystem(env, "info", "api", `[API_FETCH] Запуск скрапера для @${username} (аккаунтов доступно: ${counts.alive})`);
-          fetchPromise = fetchProfileWithPosts(env, username, 20, { webFirstScreen: true,
-            ...(env.EXPERIMENT_REQUEST_METRICS === "1" ? {onHttpFirst: observation => markHttpFirst(request, observation)} : {}) });
-          inFlightProfileFetches.set(username, fetchPromise);
-          fetchPromise.finally(() => {
-            inFlightProfileFetches.delete(username);
-            ctx.waitUntil(db.clearState(lockScope, "scrape_lock").then(() => {}, () => {}));
-          });
+          fetchPromise = inFlightProfileFetches.run(username, () =>
+            fetchProfileWithPosts(env, username, 20, { webFirstScreen: true,
+              ...(env.EXPERIMENT_REQUEST_METRICS === "1" ? {onHttpFirst: observation => markHttpFirst(request, observation)} : {}) }));
         } else {
           markJoined(request, env.EXPERIMENT_REQUEST_METRICS === "1");
-          await logSystem(env, "info", "api", `[API_DEDUP] Запрос @${username} подключен к текущему скраперу`);
+          ctx.waitUntil(logSystem(env, "info", "api", `[API_DEDUP] Запрос @${username} подключен к текущему скраперу`).catch(()=>{}));
         }
 
         const fetched = await fetchPromise;
@@ -1300,7 +1294,9 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         });
       } catch (err) {
         await logSystem(env, "error", "api", `[API_EXCEPTION] Ошибка сбора @${username}: ${err}`);
-        return Response.json({ ok: false, error: String(err) }, { status: 500 });
+        return Response.json({ ok: false, status:"service_error", error:"Не удалось загрузить профиль. Попробуйте позже." }, { status: 500, headers:{"cache-control":"no-store"} });
+      } finally {
+        if (releaseLock) ctx.waitUntil(db.clearState(lockScope, "scrape_lock").catch(()=>{}));
       }
     }
 
@@ -1573,7 +1569,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
 
         return Response.json({ ok: true, ticketId });
       } catch (err: any) {
-        return Response.json({ ok: false, error: String(err?.message || err) }, { status: 500 });
+        console.error("Support request failed",err);
+        return Response.json({ ok: false, error:"Не удалось отправить сообщение. Попробуйте позже." }, { status: 500 });
       }
     }
 

@@ -160,3 +160,12 @@ it("backs off a stalled page without declaring the feed exhausted",async()=>{
   expect(data.retryAfter).toBeGreaterThan(0);
   expect(threadsMock.fetchProfileWithPosts).not.toHaveBeenCalled();
 });
+
+it("keeps Worker exceptions out of profile responses and releases the lock",async()=>{
+ const {env,state}=makeEnv();
+ threadsMock.fetchProfileWithPosts.mockRejectedValueOnce(new Error("internal Worker failure"));
+ const response=await worker.fetch(req(),env,ctx);
+ expect(response.status).toBe(500);
+ expect(await response.text()).not.toContain("internal Worker failure");
+ expect(state.has("scrape:zuck|scrape_lock")).toBe(false);
+});
