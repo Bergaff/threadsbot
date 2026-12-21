@@ -199,6 +199,8 @@ describe("Admin Route & Authentication", () => {
     expect(html).toContain("acc_test");
     expect(html).toContain("test-res-acc_test");
     expect(html).toContain("Системный журнал событий и ошибок");
+    expect(html).toContain('html[data-theme="light"] #logsContainer { background:#f3eee4');
+    expect(html).not.toMatch(/id="logsContainer"[^>]*background:/);
     expect(html).toContain("Автообновление всех куки");
     expect(html).toContain("Добавить аккаунт Threads (JSON)");
     expect(html).toContain("Сайт за 24ч: люди и роботы (честные цифры)");

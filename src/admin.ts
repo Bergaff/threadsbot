@@ -772,6 +772,13 @@ const ADMIN_STYLES = `
     border-color: #93c5fd;
   }
 
+  .scrape-table { --note:#b5b5b5; --restricted:#bfc6ce; --warning:#fbbf24; --failure:#f87171; }
+  html[data-theme="light"] .scrape-table { --note:#554d43; --restricted:#3f534e; --warning:#714307; --failure:#852a20; }
+  .scrape-table summary { cursor:pointer; }
+  #logsContainer { background:#0d0d0d; color:#d5d5d5; border:1px solid #222; }
+  .log-time { color:#a3a3a3; margin-right:8px; }
+  html[data-theme="light"] #logsContainer { background:#f3eee4; color:#302b24; border-color:#b5ab99; color-scheme:light; }
+  html[data-theme="light"] .log-time { color:#655f55; }
   .log-line {
     padding: 3px 0;
     border-bottom: 1px solid #1c1c1c;
@@ -794,7 +801,7 @@ const ADMIN_STYLES = `
   .log-badge-user { background: #065f46; color: #a7f3d0; }
   html[data-theme="light"] .log-badge-error { background: #fee2e2; color: #b91c1c; }
   html[data-theme="light"] .log-badge-warn { background: #fef3c7; color: #b45309; }
-  html[data-theme="light"] .log-badge-info { background: #dbeafe; color: #1d4ed8; }
+  html[data-theme="light"] .log-badge-info { background: #d8dfd5; color: #304c4c; }
   html[data-theme="light"] .log-badge-bot { background: #f3e8ff; color: #7e22ce; }
   html[data-theme="light"] .log-badge-user { background: #dcfce7; color: #15803d; }
 
@@ -1164,6 +1171,8 @@ export function renderDiagSection(r: DiagReport | null, history: DiagHistoryItem
 
 /** Понятные названия статусов скрапера для админки */
 export const SCRAPE_STATUS_LABEL: Record<string, string> = {
+  access_restricted: "Профиль закрыт или доступ ограничен",
+  replies_unavailable: "Threads ограничил доступ к ответам",
   service_error: "Сбой: аккаунты не смогли открыть страницу",
   browser_busy: "Браузер Cloudflare занят (лимит параллельных сессий)",
   all_dead: "Нет живых аккаунтов-скраперов",
@@ -1186,32 +1195,37 @@ export function renderScrapeErrors(t: Pick<SiteTruth, "scrapeErrors" | "scrapeEr
     try { return new Date(iso).toLocaleString("ru-RU", { timeZone: "Europe/Moscow", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }); } catch { return iso; }
   };
   const label = (s: string) => SCRAPE_STATUS_LABEL[s] || s;
-  const color = (s: string) => (s === "user_not_found" || s === "post_not_found" ? "#9ca3af" : s === "browser_busy" ? "#fbbf24" : "#f87171");
+  const color = (s: string) => (s === "user_not_found" || s === "post_not_found" || s === "access_restricted" || s === "replies_unavailable" ? "var(--restricted)" : s === "browser_busy" ? "var(--warning)" : "var(--failure)");
+  const details = (error?:string) => {
+    if (!error) return "";
+    const text=esc(error);
+    return `<div style="color:var(--note);font-size:0.78rem;margin-top:3px;overflow-wrap:anywhere;">${error.length>150 ? `<details><summary>Подробности</summary>${text}</details>` : text}</div>`;
+  };
   const groups = t.scrapeErrorGroups.map((g) => `
     <tr>
       <td style="white-space:nowrap;">${esc(SCRAPE_KIND_LABEL[g.kind] || g.kind)}</td>
-      <td style="color:${color(g.status)};">${esc(label(g.status))}${g.error ? `<div style="color:#888;font-size:0.72rem;margin-top:2px;word-break:break-word;">${esc(g.error)}</div>` : ""}</td>
+      <td style="color:${color(g.status)};">${esc(label(g.status))}${details(g.error)}</td>
       <td style="text-align:right;font-weight:700;">${g.count}</td>
-      <td style="white-space:nowrap;color:#888;font-size:0.75rem;">${esc(time(g.lastTs))}<br>${esc(g.lastTarget)}</td>
+      <td style="white-space:nowrap;color:var(--note);font-size:0.75rem;">${esc(time(g.lastTs))}<br>${esc(g.lastTarget)}</td>
     </tr>`).join("");
   const recent = t.scrapeErrors.slice(0, 20).map((e) => `
     <tr>
-      <td style="white-space:nowrap;color:#888;">${esc(time(e.ts))}</td>
+      <td style="white-space:nowrap;color:var(--note);">${esc(time(e.ts))}</td>
       <td style="white-space:nowrap;">${esc(SCRAPE_KIND_LABEL[e.kind] || e.kind)}</td>
       <td style="word-break:break-all;">${esc(e.target || "-")}</td>
-      <td style="color:${color(e.status)};">${esc(label(e.status))}${e.error ? `<div style="color:#888;font-size:0.72rem;margin-top:2px;word-break:break-word;">${esc(e.error)}</div>` : ""}</td>
-      <td style="text-align:right;white-space:nowrap;color:#888;">${fmtMs(e.ms)}</td>
+      <td style="color:${color(e.status)};">${esc(label(e.status))}${details(e.error)}</td>
+      <td style="text-align:right;white-space:nowrap;color:var(--note);">${fmtMs(e.ms)}</td>
     </tr>`).join("");
   return `
     <div style="margin-top:14px;">
-      <div class="stat-label" style="font-weight:700;color:#f87171;margin-bottom:6px;">Что за ошибки (24ч): по видам</div>
-      <div style="overflow-x:auto;"><table class="accounts-table">
+      <div class="stat-label" style="font-weight:700;color:#f87171;margin-bottom:6px;">Что за ошибки (24ч) · сбои и ограничения доступа</div>
+      <div style="overflow-x:auto;"><table class="accounts-table scrape-table">
         <thead><tr><th>Где</th><th>Ошибка</th><th style="text-align:right;">Раз</th><th>Последняя (МСК)</th></tr></thead>
         <tbody>${groups}</tbody>
       </table></div>
       <details style="margin-top:10px;">
         <summary style="cursor:pointer;font-size:0.82rem;color:#aaa;">Последние случаи (${Math.min(20, t.scrapeErrors.length)})</summary>
-        <div style="overflow-x:auto;margin-top:6px;"><table class="accounts-table">
+        <div style="overflow-x:auto;margin-top:6px;"><table class="accounts-table scrape-table">
           <thead><tr><th>Время (МСК)</th><th>Где</th><th>Что открывали</th><th>Ошибка</th><th style="text-align:right;">Длилось</th></tr></thead>
           <tbody>${recent}</tbody>
         </table></div>
@@ -1325,11 +1339,11 @@ function renderTruthSections(env: Env, t: SiteTruth, analytics: any, retention: 
     <section class="admin-card">
       <div class="admin-card-title">Скрапер Threads за 24ч: сколько работает и как часто ошибается</div>
       <div class="stats-grid">
-        ${statBox("Первая загрузка профиля", `${scr.total}`, `успешно ${scr.ok} (${pct(scr.ok, scr.total)}), не найдено ${scr.notFound}, ошибок ${scr.failed}`, scr.failed > scr.ok ? "#f87171" : "")}
+        ${statBox("Первая загрузка профиля", `${scr.total}`, `успешно ${scr.ok} (${pct(scr.ok, scr.total)}), не найдено ${scr.notFound}, ограничений ${scr.restricted || 0}, ошибок ${scr.failed}`, scr.failed > scr.ok ? "#f87171" : "")}
         ${statBox("Ожидание человека (медиана)", fmtMs(scr.ms.median, scr.ms.count), `p95: ${fmtMs(scr.ms.p95, scr.ms.count)}, макс: ${fmtMs(scr.ms.max, scr.ms.count)}`)}
         ${statBox("Постов за загрузку (в среднем)", scr.ok ? (scr.posts / scr.ok).toFixed(1) : "-", "цель - 20")}
-        ${statBox("«Загрузить ещё» (без серверного кэша)", `${more.total}`, `успешно ${more.ok}, ошибок ${more.failed}; медиана ${fmtMs(more.ms.median, more.ms.count)}`)}
-        ${statBox("Комментарии через браузер", `${cmt.total}`, `успешно ${cmt.ok}, ошибок ${cmt.failed}, не найдено ${cmt.notFound}; медиана ${fmtMs(cmt.ms.median, cmt.ms.count)}`, cmt.failed > cmt.ok ? "#f87171" : "")}
+        ${statBox("«Загрузить ещё» (без серверного кэша)", `${more.total}`, `успешно ${more.ok}, ограничений ${more.restricted || 0}, ошибок ${more.failed}; медиана ${fmtMs(more.ms.median, more.ms.count)}`)}
+        ${statBox("Комментарии через браузер", `${cmt.total}`, `успешно ${cmt.ok}, ограничений ${cmt.restricted || 0}, ошибок ${cmt.failed}, не найдено ${cmt.notFound}; медиана ${fmtMs(cmt.ms.median, cmt.ms.count)}`, cmt.failed > cmt.ok ? "#f87171" : "")}
       </div>
       ${renderScrapeErrors(t)}
       <div style="font-size:0.74rem;color:#777;margin-top:6px;line-height:1.5;">
@@ -1509,7 +1523,7 @@ async function renderDashboardPage(env: Env, db: Database, statsFlash = ""): Pro
             .trim() || "Событие"
         );
         const dateStr = l.timestamp ? new Date(l.timestamp).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "";
-        return `<div class="log-line"><span style="color:#777;margin-right:8px;">${dateStr}</span><span class="log-badge ${badgeClass}">${badgeText}</span>${cleanText}</div>`;
+        return `<div class="log-line"><span class="log-time">${dateStr}</span><span class="log-badge ${badgeClass}">${badgeText}</span>${cleanText}</div>`;
       }).join("")
     : `<div style="color:#777;padding:8px 0;">Логов пока нет. События скрапера и тестов будут появляться здесь.</div>`;
 
@@ -1749,7 +1763,7 @@ async function renderDashboardPage(env: Env, db: Database, statsFlash = ""): Pro
           <button class="btn-admin btn-admin-danger" onclick="clearLogs(this)">Очистить</button>
         </div>
       </div>
-      <div id="logsContainer" style="max-height:280px;overflow-y:auto;background:#0d0d0d;border:1px solid #222;padding:10px 14px;font-family:monospace;font-size:0.78rem;line-height:1.5;">
+      <div id="logsContainer" style="max-height:280px;overflow-y:auto;padding:10px 14px;font-family:monospace;font-size:0.78rem;line-height:1.5;">
         ${logsHtml}
       </div>
     </section>
@@ -1887,9 +1901,13 @@ async function renderDashboardPage(env: Env, db: Database, statsFlash = ""): Pro
               var isWarn = l.data.indexOf('[WARN]') !== -1;
               var badgeClass = isErr ? 'log-badge-error' : (isWarn ? 'log-badge-warn' : 'log-badge-info');
               var badgeText = isErr ? 'ERR' : (isWarn ? 'WARN' : 'INFO');
-              var cleanText = l.data.replace(/^\[(ERROR|WARN|INFO)\]/, '').trim();
+              if (l.data.includes('[BOT_CRAWL]')) {badgeClass='log-badge-bot';badgeText='РОБОТ';}
+              else if (['[WEB_VIEW]','[WEB_POST_VIEW]','[API_REQ]'].some(function(k){return l.data.includes(k)})) {badgeClass='log-badge-user';badgeText='ЧЕЛОВЕК';}
+              var cleanText = String(l.data || '').replace(/^\\[(ERROR|WARN|INFO)\\](?:\\[[^\\]]+\\])?\\s*/, '').trim()
+                .replace(/\\[(BOT_CRAWL|WEB_VIEW|WEB_POST_VIEW|API_REQ)\\]\\s*/, '')
+                .replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
               var d = l.timestamp ? new Date(l.timestamp).toLocaleTimeString() : '';
-              return '<div class="log-line"><span style="color:#777;margin-right:8px;">' + d + '</span><span class="log-badge ' + badgeClass + '">' + badgeText + '</span>' + cleanText + '</div>';
+              return '<div class="log-line"><span class="log-time">' + d + '</span><span class="log-badge ' + badgeClass + '">' + badgeText + '</span>' + cleanText + '</div>';
             }).join('');
             showToast('Логи обновлены');
           }

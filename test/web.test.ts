@@ -77,6 +77,8 @@ describe("Web Viewer SSR & Routing", () => {
     expect(html).toContain("zuck</span>");
     expect(html).toContain('data-theme="light"');
     expect(html).toContain('--c1: #d3cbbe');
+    expect(html).toMatch(/html\[data-theme="light"\] \.notice-bar \{\s*background: #e9e3d6/);
+    expect(html).toMatch(/html\[data-theme="light"\] \.tg-callout-btn \{\s*background: #466361/);
     expect(html).toContain('background: #dbd3c5');
     expect(html).toContain("themeToggleBtn");
     expect(html).toContain('content="no-referrer"');

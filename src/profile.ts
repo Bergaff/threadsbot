@@ -1,3 +1,4 @@
+import { postCodeOf } from "./postCode";
 import { postTimeMs, sortPostsNewestFirst } from "./threadsFeed";
 /** Threads кладёт несуществующий профиль на /login. Это не значит, что сессия мертва. */
 
@@ -140,6 +141,7 @@ function postKey(p: any): string {
     const m = p.postUrl.match(/\/post\/([A-Za-z0-9_-]+)/);
     if (m) return "u:" + m[1];
   }
+  if (postCodeOf(p)) return "u:" + postCodeOf(p);
   return "t:" + String(p?.text || "").slice(0, 120) + (p?.has_image ? "_img" : "") + (p?.has_video ? "_vid" : "");
 }
 

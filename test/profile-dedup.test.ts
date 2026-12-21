@@ -137,3 +137,26 @@ describe("межсерверная защита от двойной загруз
     expect(threadsMock.fetchProfileWithPosts).toHaveBeenCalledTimes(1);
   });
 });
+
+it("counts usable tail posts after merging, including the end of the network batch",async()=>{
+  const {paginationReady}=await import("../src/threads");
+  const {mergePostLists}=await import("../src/profile");
+  const make=(i:number)=>({id:"CODE_"+i,text:"text "+i,author:"temalebedev",has_image:false,has_video:false,date:new Date(1760000000000-i*60000).toISOString()});
+  const base=Array.from({length:29},(_,i)=>make(i));
+  const candidates=[make(-2),make(-1),...base,make(29),make(30),make(31)];
+  expect(paginationReady(base,candidates.slice(0,31),31,"temalebedev")).toBe(false);
+  expect(paginationReady(base,candidates,31,"temalebedev")).toBe(true);
+  expect(mergePostLists(base,candidates).slice(29).map(p=>p.id)).toEqual(["CODE_29","CODE_30","CODE_31"]);
+  expect(mergePostLists(base,[{...base[0],postUrl:"/@temalebedev/post/CODE_0",date:undefined}])).toHaveLength(29);
+});
+
+it("backs off a stalled page without declaring the feed exhausted",async()=>{
+  const posts=Array.from({length:29},(_,i)=>({id:"CODE_"+i,text:"post "+i,author:"zuck"}));
+  const {env}=makeEnv({cacheAfterPolls:1,cacheValue:{posts,moreRetryAt:Date.now()+90000}});
+  await new Database(env).cache("zuck","web_profile");
+  const res=await worker.fetch(new Request(req().url+"?more=1&have=29",{headers:req().headers}),env,ctx);
+  const data=await res.json<any>();
+  expect(data.hasMore).toBe(true);
+  expect(data.retryAfter).toBeGreaterThan(0);
+  expect(threadsMock.fetchProfileWithPosts).not.toHaveBeenCalled();
+});

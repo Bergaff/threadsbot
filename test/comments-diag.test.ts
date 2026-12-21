@@ -374,3 +374,36 @@ describe("daily diagnostics", () => {
     expect(r.ok).toBe(true);
   });
 });
+
+it("counts access restrictions separately from scraper failures",async()=>{
+  const ts=new Date().toISOString();
+  const {env}=makeEnv([
+    {k:"profile|access_restricted|0|120|@a|Это закрытый профиль.",ts},
+    {k:"comments|replies_unavailable|0|100|@b/post/ABCDE|",ts},
+    {k:"comments|partial|5|100|@a/post/ABCDE|",ts},
+  ]);
+  const t=await new Database(env).siteTruth();
+  expect(t.scrape.profile).toMatchObject({restricted:1,failed:0});
+  expect(t.scrape.comments).toMatchObject({restricted:1,failed:1});
+  expect(renderScrapeErrors(t)).toContain("Threads ограничил доступ к ответам");
+});
+
+it("recognizes explicit hidden replies without inferring access from the count",async()=>{
+  const {repliesUnavailable}=await import("../src/threads");
+  expect(repliesUnavailable("Reply to sineemssw_... Some additional replies aren’t available. Learn more © 2026")).toBe(true);
+  expect(repliesUnavailable("post\nSome additional replies aren't available.\nLearn more\n©")).toBe(true);
+  expect(repliesUnavailable("Некоторые ответы недоступны. Подробнее")).toBe(true);
+  expect(repliesUnavailable("I wonder why some replies aren't available.")).toBe(false);
+  expect(repliesUnavailable("19 replies")).toBe(false);
+});
+
+it("reports visible replies without caching a restricted result as complete", async()=>{
+  const {env,events,cacheSets}=makeEnv();
+  const comments=[{author:"@reader",text:"public"}];
+  threadsMock.fetchCommentsByCode.mockResolvedValue({status:"ok",data:comments,repliesUnavailable:true,partial:true,expected:19});
+  const res=await worker.fetch(new Request("https://threadsviewer.online/api/comments/zuck/0?code=DAbc_12-xY&r=19"),env,ctx);
+  expect(await res.json()).toMatchObject({comments,repliesUnavailable:true,partial:true});
+  expect(res.headers.get("cache-control")).toBe("no-store");
+  expect(cacheSets).toHaveLength(0);
+  expect(events.find(e=>e.type==="scrape")?.data).toContain("comments|replies_unavailable|1|");
+});

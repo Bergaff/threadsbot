@@ -1,14 +1,14 @@
 import { isProfileContent } from "./profileContent";
 import { CommentDeadlineError, beforeCommentDeadline, commentDeadlineMs } from "./commentDeadline";
 import { waitForCommentTarget } from "./commentWait";
-import { postCodeFromUrl } from "./postCode";
+import { postCodeOf, postCodeFromUrl } from "./postCode";
 import type { BrowserContext, Page } from "@cloudflare/playwright";
 import { LIMITS, type Env } from "./config";
 import { diagnoseAccountCookies, playwrightCookies, snapshotHasSession } from "./cookies";
 import { syncMaintenance } from "./maintenance";
 import { FeedCollector, ReplyCollector, mergeDomWithFeed, sortPostsNewestFirst } from "./threadsFeed";
 import { buildPaginationBody, describeReplayFailure, graphqlFriendlyName, replaySummary, templateFromRequest } from "./feedReplay";
-import { isAccountBlockedUrl, isLoginUrl, isProfileUrl, isThreadsHost, isUserNotFoundPage } from "./profile";
+import { mergePostLists, isAccountBlockedUrl, isLoginUrl, isProfileUrl, isThreadsHost, isUserNotFoundPage } from "./profile";
 import { cleanPostText } from "./i18n";
 
 export {
@@ -550,13 +550,20 @@ async function ingestPreloadedJson(page: Page, feed: { ingestText(t: string, src
   for (const b of blobs as string[]) feed.ingestText(b, "html");
 }
 
-async function collectPosts(page: Page, target = 20, expectedUsername?: string, feed?: FeedCollector): Promise<Post[]> {
+// Count only posts that survive the same merge used by the pagination endpoint.
+export function paginationReady(base: Post[], candidates: Post[], target: number, username: string) {
+  const valid = candidates.filter(p => (!p.author || p.author.toLowerCase().replace(/^@/,"") === username) && isProfileContent(p));
+  const merged = mergePostLists(base, valid);
+  return merged.length >= target && new Set(merged.map(postCodeOf).filter(Boolean)).size >= target;
+}
+
+async function collectPosts(page: Page, target = 20, expectedUsername?: string, feed?: FeedCollector, base?: Post[]): Promise<Post[]> {
   const all: Post[] = [], seen = new Set<string>();
   let stall = 0;
   const cleanExpected = expectedUsername ? expectedUsername.toLowerCase().replace(/^@/, '') : '';
   if (feed) await ingestPreloadedJson(page, feed);
   const combined = () => (feed ? mergeDomWithFeed(all, feed.posts as Post[]) : all);
-  let lastTotal = 0;
+  let lastTotal = 0, extraRounds = 0;
   // Чем больше постов нужно, тем больше раундов прокрутки (≈2-4 новых поста за раунд).
   const maxRounds = Math.min(60, Math.max(10, Math.ceil(target / 2) + 8));
   for (let i = 0; i < maxRounds; i++) {
@@ -857,8 +864,10 @@ async function collectPosts(page: Page, target = 20, expectedUsername?: string, 
       if (!seen.has(key)) { seen.add(key); all.push(value); added++; }
     }
     void added;
-    const total = combined().length;
-    if (total >= target) break;
+    const candidates = combined();
+    const total = candidates.length;
+    // At most ten extra candidates if duplicates, pinned posts or missing codes reduce the usable tail.
+    if (total >= target && (!base || total >= target + 10 || paginationReady(base,candidates,target,cleanExpected) || extraRounds++ >= 2)) break;
     stall = total > lastTotal ? 0 : stall + 1;
     lastTotal = total;
     // Threads сам сообщил, что дальше постов нет - крутить бессмысленно.
@@ -878,7 +887,7 @@ async function collectPosts(page: Page, target = 20, expectedUsername?: string, 
     await sleep(stall === 0 ? 900 : 1200 + stall * 700);
   }
   // От свежего к старому: закреплённые посты и посты, найденные только в сети, иначе шли вразнобой
-  const result = sortPostsNewestFirst(combined()).slice(0, target);
+  const result = sortPostsNewestFirst(combined()).slice(0, base ? target + 10 : target);
   if (feed && result.length < target && feed.hasNextPage !== false) {
     // Лента не догрузилась, хотя Threads не сообщал о конце: запоминаем, как выглядела страница
     const s = await page.evaluate(() => {
@@ -1762,7 +1771,7 @@ export async function fetchProfileWithPosts(
   env: Env,
   username: string,
   amount = 20,
-  opts: { browserOnly?: boolean; browserPurpose?: BrowserPurpose; webFirstScreen?: boolean; onHttpFirst?: (observation:HttpFirstObservation)=>void } = {}
+  opts: { paginationBase?: Post[]; browserOnly?: boolean; browserPurpose?: BrowserPurpose; webFirstScreen?: boolean; onHttpFirst?: (observation:HttpFirstObservation)=>void } = {}
 ): Promise<{ data: ProfileData | null; status: ThreadsStatus; account?: string; error?: string }> {
   const tried: string[] = [];
   const state = await newVerdictState(env);
@@ -1852,7 +1861,7 @@ export async function fetchProfileWithPosts(
       }
 
       const profile = await collectProfileHeader(opened.page, username);
-      const posts = await collectPosts(opened.page, amount, username, feed);
+      const posts = await collectPosts(opened.page, amount, username, feed, opts.paginationBase);
       const endReached = feed.hasNextPage === false && posts.length < amount;
       let vIdx = 0;
       for (const p of posts) {
@@ -2092,7 +2101,13 @@ export async function fetchComments(env: Env, username: string, index: number, a
  * открывался не тот пост (закреплённые, репосты, посты без текста) и показывалось «Комментариев нет».
  */
 export type CommentsDump = { code: string; username: string; account: string; expected: number; got: number; diag: string; pageText: string; samples: Array<{ src: string; score: number; text: string }> };
+export function repliesUnavailable(text: string): boolean {
+  if (/some additional replies (?:aren['’]t|are not) available[.]?\s+learn more\s+©/i.test(text)) return true;
+  return /(?:^|\n)\s*(?:some (?:additional )?replies (?:aren['’]t|are not) available|некоторые (?:дополнительные )?ответы недоступны)[.!]?(?:\s*(?:learn more|подробнее))?\s*(?:$|\n)/im.test(text);
+}
+
 export type CommentsResult = {
+  repliesUnavailable?: boolean;
   data: Comment[] | null;
   status: ThreadsStatus;
   account?: string;
@@ -2217,7 +2232,8 @@ export async function fetchCommentsByCode(env: Env, username: string, code: stri
       if (phase) phase.collectMs = Date.now() - phaseStart;
       expectedN = realExpected;
       const short = () => (!data.length && expectedN > 0) || isFewComments(data.length, expectedN, amount);
-      if (short()) {
+      const hidden = () => repliesUnavailable(pageText) || repliesUnavailable(snap.body);
+      if (short() && !hidden()) {
         // Ответы иногда догружаются позже самого поста или по мере прокрутки: ещё прокручиваем и ждём
         phaseStart = Date.now();
         const beforeCount = data.length;
@@ -2252,6 +2268,11 @@ export async function fetchCommentsByCode(env: Env, username: string, code: stri
       } catch (e) { if (e instanceof CommentDeadlineError) throw e; }
       await beforeCommentDeadline(markSuccess(env, account.name, data.length, updated || undefined), deadline);
       await beforeCommentDeadline(logSystem(env, data.length ? "info" : "warn", "scraper", `Комментарии @${cleanUser}/${code}: ${data.length} шт. через [${account.name}]${diag ? `. Диагностика: ${diag}` : ""}`), deadline);
+      if (short() && hidden()) {
+        const visible = best && best.data.length > data.length ? best.data : data;
+        return {status:"ok", account:account.name, data:visible, expected:expectedN,
+          partial:visible.length>0, repliesUnavailable:true, error:"Threads сообщает, что часть ответов недоступна."};
+      }
       if (short()) {
         if (phase) { phase.retryReason = "incomplete"; phase.willRetry = tried.length < 2; }
         if (diag) emptyDiags.push(`[${account.name}] ${diag}`);

@@ -216,6 +216,7 @@ ${AADS_CSS}
     flex-wrap: wrap;
     box-shadow: none;
   }
+  .notice-bar.premium-notice { background:#111827;border-bottom:2px solid #2563eb;color:#ffd700; }
   .notice-bar-highlight {
     color: #60a5fa;
     font-weight: 700;
@@ -651,7 +652,7 @@ ${AADS_CSS}
     color: #000000;
   }
   html[data-theme="light"] .history-chip-avatar {
-    color: #1a56a6;
+    color: #274f50;
   }
 
   /* Popular section */
@@ -726,7 +727,7 @@ ${AADS_CSS}
     color: #000000;
   }
   html[data-theme="light"] .creator-chip-at {
-    color: #1a56a6;
+    color: #274f50;
   }
   html[data-theme="light"] .creator-chip-desc {
     color: #736b5d;
@@ -736,7 +737,7 @@ ${AADS_CSS}
     border: 2px solid #0084ff;
   }
   html[data-theme="light"] .post-card.post-highlighted {
-    border: 2px solid #1a56a6;
+    border: 2px solid #274f50;
   }
 
   .post-toolbar {
@@ -1257,53 +1258,60 @@ ${AADS_CSS}
     border-color: #8c826f;
     color: #171410;
   }
+  html[data-theme="light"] .status-card-loading .status-indicator-box,
+  html[data-theme="light"] .loading-bar { background: #466361; }
+  html[data-theme="light"] #store-panel {
+    background: #f3eee4; color: #24201a; border-color: #adae9c;
+  }
   html[data-theme="light"] .notice-bar {
-    background: #e2edfd;
-    border-bottom: 2px solid #2563eb;
-    color: #1e293b;
+    background: #e9e3d6;
+    border-bottom: 1px solid #adae9c;
+    color: #373b35;
   }
   html[data-theme="light"] .notice-bar-highlight {
-    color: #1d4ed8;
+    color: #304c4c;
   }
   html[data-theme="light"] .notice-bar a {
-    background: #2563eb;
-    border: 1px solid #1d4ed8;
+    background: #466361;
+    border: 1px solid #304c4c;
     color: #ffffff;
   }
   html[data-theme="light"] .notice-bar a:hover {
-    background: #1d4ed8;
+    background: #304c4c;
+    border-color: #304c4c;
   }
   html[data-theme="light"] .tg-callout-card {
-    background: #e8f0fe;
-    border: 1px solid #2563eb;
+    background: #e7e4d8;
+    border: 1px solid #95a597;
   }
   html[data-theme="light"] .tg-callout-badge {
-    background: #dbeafe;
-    border: 1px solid #2563eb;
-    color: #1d4ed8;
+    background: #d7ded4;
+    border: 1px solid #95a597;
+    color: #304c4c;
   }
   html[data-theme="light"] .tg-callout-title {
-    color: #0f172a;
+    color: #222f2d;
   }
   html[data-theme="light"] .tg-callout-desc {
-    color: #334155;
+    color: #434b43;
   }
   html[data-theme="light"] .tg-callout-btn {
-    background: #2563eb;
-    border: 1px solid #1d4ed8;
+    background: #466361;
+    border: 1px solid #304c4c;
     color: #ffffff;
   }
   html[data-theme="light"] .tg-callout-btn:hover {
-    background: #1d4ed8;
+    background: #304c4c;
+    border-color: #304c4c;
   }
   html[data-theme="light"] .btn-sharp-tg {
-    background: #e0ecff !important;
-    border: 1px solid #2563eb !important;
-    color: #1d4ed8 !important;
+    background: #d8dfd5 !important;
+    border: 1px solid #95a597 !important;
+    color: #304c4c !important;
   }
   html[data-theme="light"] .btn-sharp-tg:hover {
-    background: #c7ddff !important;
-    border-color: #1e40af !important;
+    background: #c6d1c6 !important;
+    border-color: #49645f !important;
   }
   html[data-theme="light"] .hero-card,
   html[data-theme="light"] .profile-card,
@@ -1355,7 +1363,7 @@ ${AADS_CSS}
     color: #6b6354;
   }
   html[data-theme="light"] .blue-example-link {
-    color: #1a56a6;
+    color: #274f50;
   }
   html[data-theme="light"] .profile-avatar-box,
   html[data-theme="light"] .post-author-avatar {
@@ -1378,13 +1386,13 @@ ${AADS_CSS}
     border-color: #8c826f;
   }
   html[data-theme="light"] .btn-sharp-primary {
-    background: #dbeafe;
-    border: 1px solid #93c5fd;
-    color: #1e3a8a;
+    background: #d8dfd5;
+    border: 1px solid #95a597;
+    color: #304c4c;
   }
   html[data-theme="light"] .btn-sharp-primary:hover {
-    background: #bfdbfe;
-    border-color: #60a5fa;
+    background: #c6d1c6;
+    border-color: #49645f;
   }
   html[data-theme="light"] .post-author-handle {
     color: #201c17;
@@ -1400,7 +1408,7 @@ ${AADS_CSS}
   }
   html[data-theme="light"] .post-link,
   html[data-theme="light"] .post-hashtag {
-    color: #1a56a6;
+    color: #274f50;
   }
   html[data-theme="light"] .post-media-box {
     background: #d1c8b8;
@@ -1453,13 +1461,13 @@ ${AADS_CSS}
     border: 1px solid #b5ab99;
   }
   html[data-theme="light"] .status-card-loading {
-    border-left: 4px solid #1a56a6;
+    border-left: 4px solid #274f50;
   }
   html[data-theme="light"] .status-card-loading h3 {
-    color: #0d3870;
+    color: #294440;
   }
   html[data-theme="light"] .status-card-loading p {
-    color: #354259;
+    color: #424c46;
   }
   html[data-theme="light"] .status-card-error {
     background: #e6d3cf;
@@ -1545,13 +1553,13 @@ ${AADS_CSS}
     border-color: #b8ad9b;
   }
   html[data-theme="light"] .faq-item[open] {
-    border-color: #1a56a6;
+    border-color: #274f50;
   }
   html[data-theme="light"] .faq-question {
     color: #2e2820;
   }
   html[data-theme="light"] .faq-question:hover {
-    color: #1a56a6;
+    color: #274f50;
   }
   html[data-theme="light"] .faq-answer {
     color: #554d41;
@@ -1610,7 +1618,7 @@ ${AADS_CSS}
     color: #333333;
   }
   html[data-theme="light"] .cookie-policy-link {
-    color: #0056b3;
+    color: #274f50;
   }
   html[data-theme="light"] .cookie-banner-btn {
     background: #dfdacb;
@@ -1885,7 +1893,7 @@ function renderNoticeBar(env: Env, lang: Lang, username?: string, isPremium = fa
   const t = I18N[lang];
   if (isPremium) {
     return `
-      <div class="notice-bar" style="background:#111827;border-bottom:2px solid #2563eb;color:#ffd700;">
+      <div class="notice-bar premium-notice">
         <span>${lang === 'en' ? 'Premium Active - Ad-free unlimited browsing' : 'Премиум активен - Без рекламы и ограничений'}</span>
       </div>
     `;
@@ -2466,7 +2474,7 @@ export function renderProfilePage(
   const posts = rawPosts.filter((p) => {
     if (!isProfileContent(p)) return false;
     if (!p.author) return true;
-    return p.author.toLowerCase() === cleanUser;
+    return p.author.toLowerCase().replace(/^@/,"") === cleanUser;
   });
   const hasData = Boolean(initialData && (initialData.profile || posts.length > 0));
   // Данные получены из публичной HTML-разметки Threads, а не через браузер.
@@ -3058,6 +3066,12 @@ export function renderProfilePage(
         .then(function(data) {
           if(data && data.offer && window.shopOpen){box.style.display='none';shopOpen('comments',data.retryAt);return}
           if (data && Number(data.retryAfter) > 0) box._refreshUntil = Date.now() + Number(data.retryAfter) * 1000;
+          if (data && data.repliesUnavailable && !data.comments?.length) {
+            delete box._allComments;
+            box.dataset.loaded = 'true';
+            box.textContent = currentLang === 'en' ? 'Threads says these replies are unavailable.' : 'Threads сообщает, что эти ответы недоступны.';
+            return;
+          }
           if (data && data.ok && data.comments && data.comments.length) {
             box.dataset.loaded = 'true';
             box._allComments = data.comments;
@@ -3513,6 +3527,19 @@ export function renderProfilePage(
             moreExhausted = true;
             setMoreButton('done');
             if (!fresh.length) showToast('${t.toast_all_loaded}');
+          } else if (!fresh.length && data.retryAfter > 0) {
+            var until = Date.now() + data.retryAfter * 1000;
+            var btn = document.getElementById('loadMoreBtn');
+            function countdown() {
+              var seconds = Math.ceil((until-Date.now())/1000);
+              if (!btn || moreExhausted || historyAvailable) return;
+              if (seconds <= 0) { setMoreButton('retry'); return; }
+              btn.disabled = true;
+              btn.innerText = currentLang === 'en' ? 'Retry in ' + seconds + 's' : 'Повторить через ' + seconds + ' с';
+              setTimeout(countdown,1000);
+            }
+            countdown();
+            showToast(currentLang === 'en' ? 'Threads returned no new posts yet.' : 'Threads пока не вернул новых публикаций.');
           } else if (!fresh.length) {
             setMoreButton('retry');
             showToast(data.notice || (currentLang === 'en' ? 'Threads did not return new posts yet. Tap again.' : 'Threads пока не отдал новые посты. Нажмите ещё раз.'));

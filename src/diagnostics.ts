@@ -66,7 +66,7 @@ export function summarizeUsers(t: Pick<SiteTruth, "scrape" | "scrapeErrorGroups"
     byKind[k] = { total: b.total, ok: b.ok, failed: b.failed, notFound: b.notFound };
   }
   const top = (t.scrapeErrorGroups || [])
-    .filter((g) => g.status !== "user_not_found" && g.status !== "post_not_found")
+    .filter((g) => g.status !== "user_not_found" && g.status !== "post_not_found" && g.status !== "access_restricted" && g.status !== "replies_unavailable")
     .slice(0, 5)
     .map((g) => ({ kind: g.kind, status: g.status, error: g.error, count: g.count }));
   return { byKind, top };
@@ -136,6 +136,7 @@ export async function runDiagnostics(env: Env, trigger: "cron" | "manual" = "cro
       const n = f?.data?.length || 0;
       let status: DiagStatus, detail: string;
       if (!f || r.error) { status = "fail"; detail = `исключение: ${r.error}`; }
+      else if (f.status === "access_restricted" || f.repliesUnavailable) { status = "warn"; detail = "Threads ограничил доступ к ответам"; }
       else if (f.status !== "ok") { status = "fail"; detail = `${f.status}${f.error ? `: ${f.error}` : ""}`; }
       else if (!n) { status = "fail"; detail = `у поста ${pick.post.replies} ответов по счётчику, а собрано 0 - сбор комментариев сломан`; }
       else { status = "ok"; detail = `${n} комментариев за ${sec(r.ms)} через [${f.account || "?"}] (пост ${pick.code}, по счётчику ${pick.post.replies})`; }

@@ -193,7 +193,7 @@ async function staleProfile(db: Database, username: string): Promise<ProfileData
     if (!hit) return null;
     const d = hit.data;
     if (!d || (!d.profile && !(Array.isArray(d.posts) && d.posts.length))) return null;
-    if (Array.isArray(d.posts)) d.posts = d.posts.filter((p: any) => !p?.author || String(p.author).toLowerCase() === username);
+    if (Array.isArray(d.posts)) d.posts = d.posts.filter((p: any) => !p?.author || String(p.author).toLowerCase().replace(/^@/,"") === username);
     return { ...d, stale: true, staleAt: hit.cachedAt } as ProfileData;
   } catch {
     return null;
@@ -1009,7 +1009,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         const cachedRaw = await db.cache<any>(username, "web_profile", 0, webProfileTtl);
         const cachedOk = cachedRaw && !cachedRaw.notFound && cachedRaw.status !== "user_not_found" ? cachedRaw : null;
         const basePosts: any[] = Array.isArray(cachedOk?.posts)
-          ? cachedOk.posts.filter((p: any) => !p.author || String(p.author).toLowerCase() === username)
+          ? cachedOk.posts.filter((p: any) => !p.author || String(p.author).toLowerCase().replace(/^@/,"") === username)
           : [];
 
         if (basePosts.length > have) {
@@ -1024,6 +1024,9 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           return Response.json({ ok: true, cached: true, profile: cachedOk?.profile || null, posts: basePosts, hasMore: false }, { headers: noStore });
         }
 
+        if (cachedOk?.moreRetryAt > Date.now() && basePosts.length && have === basePosts.length) {
+          return Response.json({ok:true,cached:true,posts:basePosts,hasMore:true,retryAfter:Math.ceil((cachedOk.moreRetryAt-Date.now())/1000)}, {headers:noStore});
+        }
         if (!env.BROWSER) {
           return Response.json({ ok: false, error: "Сервис временно недоступен. Повторите попытку позже." }, { status: 503, headers: noStore });
         }
@@ -1045,10 +1048,10 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         let morePromise = inFlightProfileFetches.get(flightKey);
         if (morePromise) markJoined(request, env.EXPERIMENT_REQUEST_METRICS === "1");
         if (!morePromise) {
-          await logSystem(env, "info", "api", `[API_MORE] @${username}: догружаем посты (есть ${have}, цель ${target})`);
-          morePromise = fetchProfileWithPosts(env, username, target, { browserPurpose: "more" });
+          ctx.waitUntil(logSystem(env, "info", "api", `[API_MORE] @${username}: догружаем посты (есть ${have}, цель ${target})`).catch(()=>{}));
+          morePromise = fetchProfileWithPosts(env, username, target, { browserPurpose: "more", paginationBase: basePosts });
           inFlightProfileFetches.set(flightKey, morePromise);
-          morePromise.finally(() => inFlightProfileFetches.delete(flightKey));
+          morePromise.then(() => inFlightProfileFetches.delete(flightKey), () => inFlightProfileFetches.delete(flightKey));
         }
         try {
           const fresh = await morePromise;
@@ -1067,10 +1070,11 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
             await logSystem(env, "warn", "api", `[API_MORE] @${username}: браузер недоступен, HTTP-источник не листает ленту`);
             return Response.json({ ok: false, retry: true, error: "Сейчас не удалось догрузить посты. Попробуйте ещё раз через минуту." }, { status: 503, headers: noStore });
           }
-          const freshPosts = (fresh.data.posts || []).filter((p: any) => !p.author || String(p.author).toLowerCase() === username);
-          const merged = mergePostLists(basePosts, freshPosts);
+          const freshPosts = (fresh.data.posts || []).filter((p: any) => !p.author || String(p.author).toLowerCase().replace(/^@/,"") === username);
+          const merged = mergePostLists(basePosts, freshPosts).slice(0,MORE_POSTS_MAX);
           const added = merged.length - basePosts.length;
-          const shownNew = Math.max(0, merged.length - have);
+          const visibleCount = limitedProfiles.has(request) ? Math.min(COMMERCE_POLICY.freePosts,merged.length) : merged.length;
+          const shownNew = Math.max(0, visibleCount - have);
           const reachedEnd = fresh.data.endReached === true;
           const toCache: any = {
             ...(cachedOk || {}),
@@ -1079,10 +1083,12 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
             posts: merged,
           };
           delete toCache.exhaustedAt;
+          if (!added && !reachedEnd) toCache.moreRetryAt = Date.now() + 90000;
+          else delete toCache.moreRetryAt;
           delete toCache.endReached;
           if (reachedEnd) toCache.endReachedAt = merged.length; else delete toCache.endReachedAt;
           await db.setCache(username, "web_profile", toCache);
-          await logSystem(env, "info", "api", `[API_MORE] @${username}: +${added} в кеш, клиенту новых ${shownNew} (всего ${merged.length}, конец ленты подтверждён Threads: ${reachedEnd ? "да" : "нет"})`);
+          await logSystem(env, "info", "api", `[API_MORE] @${username}: +${added} в кеш, клиенту новых ${shownNew} (всего ${merged.length}, собрано ${fresh.data.posts.length}, после фильтра автора ${freshPosts.length}, конец ленты подтверждён Threads: ${reachedEnd ? "да" : "нет"})`);
           return Response.json({
             ok: true,
             cached: false,
@@ -1090,9 +1096,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
             posts: merged,
             // false - только когда Threads сам подтвердил конец ленты
             hasMore: !reachedEnd,
-            notice: shownNew === 0 && !reachedEnd
-              ? "Threads не успел отдать следующую порцию постов. Нажмите «Загрузить ещё» ещё раз."
-              : undefined,
+            retryAfter: toCache.moreRetryAt ? 90 : undefined,
           }, { headers: noStore });
         } catch (error) {
           await logSystem(env, "error", "api", `[API_MORE] @${username}: ${(error instanceof Error ? error.message : String(error)).slice(0, 200)}`);
@@ -1205,7 +1209,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
               if (shared.notFound || shared.status === "user_not_found") {
                 return Response.json({ ok: false, cached: true, status: "user_not_found", error: "Профиль не найден в Threads" }, { status: 404, headers: { "cache-control": "no-store" } });
               }
-              const sharedPosts = Array.isArray(shared.posts) ? shared.posts.filter((p: any) => !p.author || String(p.author).toLowerCase() === username) : [];
+              const sharedPosts = Array.isArray(shared.posts) ? shared.posts.filter((p: any) => !p.author || String(p.author).toLowerCase().replace(/^@/,"") === username) : [];
               return Response.json({ ok: true, cached: true, ...shared, posts: sharedPosts }, { headers: { "cache-control": "no-store" } });
             }
             // Чужая загрузка не дала результата за отведённое время - качаем сами
@@ -1426,8 +1430,9 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         const emptyButExpected = fetched.status === "ok" && !(fetched.data?.length) && realExpected > 0;
         // «Собрано 1 из ~40» - тоже не успех (pr86)
         const partial = fetched.status === "ok" && Boolean(fetched.data?.length) && Boolean((fetched as { partial?: boolean }).partial);
-        const trackStatus = emptyButExpected ? "empty_but_replies" : partial ? "partial" : fetched.status;
-        const trackError = emptyButExpected
+        const hiddenReplies = "repliesUnavailable" in fetched && fetched.repliesUnavailable === true;
+        const trackStatus = hiddenReplies ? "replies_unavailable" : emptyButExpected ? "empty_but_replies" : partial ? "partial" : fetched.status;
+        const trackError = hiddenReplies ? "Часть ответов недоступна в Threads" : emptyButExpected
           ? `Счётчик показывает ответы${realExpected > 1 ? ` (~${realExpected})` : ""}, собрано 0. ${fetched.error || ""}`.trim()
           : partial
             ? `Собрано ${fetched.data?.length || 0} из ~${realExpected} по счётчику. ${fetched.error || ""}`.trim()
@@ -1438,6 +1443,9 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         if (!joinedFlight && (emptyButExpected || partial) && dump) ctx.waitUntil(sendCommentsDump(env, dump).catch(() => {}));
         if (!joinedFlight && !isAuthAdmin) {
           ctx.waitUntil(trackScrape(env, "comments", trackStatus, fetched.data?.length || 0, Date.now() - reqStart, cmtTarget, trackError).catch(() => {}));
+        }
+        if (hiddenReplies) {
+          return Response.json({ok:true,comments:fetched.data || [],repliesUnavailable:true,partial:!!fetched.data?.length,expected:realExpected}, {headers:{"cache-control":"no-store"}});
         }
         if (!joinedFlight && emptyButExpected) {
           ctx.waitUntil(logSystem(env, "warn", "scraper", `Комментарии ${cmtTarget}: счётчик показывает ответы, а собрано 0 (аккаунт ${fetched.account || "?"})`).catch(() => {}));

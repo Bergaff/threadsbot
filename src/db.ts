@@ -645,6 +645,7 @@ export class Database {
       b.total++;
       if (status === "ok") { b.ok++; b.posts += Number(posts) || 0; }
       else if (status === "user_not_found" || status === "post_not_found") b.notFound++;
+      else if (status === "access_restricted" || status === "replies_unavailable") b.restricted = (b.restricted || 0) + 1;
       else b.failed++;
       (scrapeMs[kind] ||= []).push(Number(ms) || 0);
       if (status !== "ok") {
@@ -1126,7 +1127,7 @@ function dist(sorted: number[]): Dist {
   return { count: sorted.length, median: percentile(sorted, 50), p95: percentile(sorted, 95), max: sorted[sorted.length - 1] };
 }
 export interface DailyTruth { day: string; tgRequests: number; tgUsers: number; pv: number; uv: number; js: number; robots: number; legacyWeb: number }
-export interface ScrapeBucket { total: number; ok: number; notFound: number; failed: number; posts: number; ms: Dist }
+export interface ScrapeBucket { total: number; ok: number; notFound: number; restricted?: number; failed: number; posts: number; ms: Dist }
 export interface SiteTruth {
   pv: { home: number; profile: number; post: number; total: number };
   uv24h: number;
