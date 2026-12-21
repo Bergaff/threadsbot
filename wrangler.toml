@@ -4,6 +4,7 @@
 # Смена production branch САМА не деплоит — нужен новый коммит или Retry build.
 # Поле main ниже — входной файл воркера, это НЕ git-ветка.
 name = "threadsbot"
+keep_vars = true # Сохранять настройки магазина из Dashboard при деплое.
 main = "src/index.ts"
 compatibility_date = "2026-08-15"
 compatibility_flags = ["nodejs_compat"]
@@ -54,7 +55,7 @@ STATS_EXCLUDE_IDS = "369330135,657708753"
 BASE_URL = "https://www.threads.com"
 SITE_URL = "https://threadsviewer.online"
 SITE_DOMAIN = "threadsviewer.online"
-VERSION = "pr134-profile-offers"
+VERSION = "pr135-store-eur-stars"
 BOT_USERNAME = "threadsreaderbot"
 # Касса RollyPay (оплата картой/СБП). UUID кассы не секрет.
 # Секреты задаются командами: npx wrangler secret put ROLLYPAY_API_KEY / ROLLYPAY_SIGNING_SECRET
@@ -98,3 +99,8 @@ custom_domain = true
 [[routes]]
 pattern = "www.threadsviewer.online"
 custom_domain = true
+
+[[rules]]
+type = "Text"
+globs = ["**/*.sql"]
+fallthrough = true

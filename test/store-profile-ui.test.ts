@@ -40,3 +40,30 @@ it("offers plans at 30 without another scrape and hides history on short profile
     document.body.replaceChildren();
   }
 });
+
+it.each(["ru","en"] as const)("shows card and Telegram prices before linking (%s)",async(lang)=>{
+  const {storePanel}=await import("../src/storeUi");
+  const html=storePanel("mosseri",lang);
+  const [markup,js]=html.split("<script>");
+  document.body.innerHTML=markup;
+  const modal=document.querySelector("dialog")!;
+  modal.showModal=()=>{modal.open=true};
+  const items=["history","day","export","watch","premium"];
+  const fetch=vi.fn(async()=>({json:async()=>({ok:true,active:items,web:items,plans:[],count:31,linked:false,
+    stars:{history:20,day:30,export:35,watch:60,premium:90},webCurrency:lang==="ru"?"RUB":"EUR",startParameter:"test"})}));
+  new Function("fetch",js.split("</script>")[0])(fetch);
+  try {
+    await (window as any).shopOpen("prices");
+    const buttons=Array.from(modal.querySelectorAll("button"));
+    for(const price of ["20 Stars","30 Stars","35 Stars","60 Stars","90 Stars",...(lang==="ru"?["29 ₽","49 ₽","59 ₽","99 ₽","149 ₽"]:["€1.00","€1.29","€1.49","€1.99","€2.99"])])
+      expect(buttons.some(b=>b.textContent?.endsWith(price))).toBe(true);
+    buttons.find(b=>b.textContent?.endsWith("20 Stars"))!.click();
+    await vi.waitFor(()=>expect(modal.querySelector("a")?.href).toBe("https://t.me/threadsreaderbot?start=test"));
+    expect(modal.querySelector("input")?.maxLength).toBe(6);
+  } finally {
+    sessionStorage.clear();
+    delete (window as any).shopOpen;
+    delete (window as any).shopInit;
+    document.body.replaceChildren();
+  }
+});

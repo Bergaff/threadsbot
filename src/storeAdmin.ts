@@ -1,5 +1,7 @@
 import type { Env } from "./config";
-import { COMMERCE_CATALOG as catalog } from "./commerceCatalog";
+import { stars } from "./storeStars";
+import { enableEuro, euroReady } from "./storeSchema";
+import { EUR_CENTS, COMMERCE_CATALOG as catalog } from "./commerceCatalog";
 import { offers, products } from "./store";
 const esc = (x: unknown) =>
   String(x ?? "")
@@ -72,19 +74,25 @@ export async function storeAdmin(req: Request, env: Env) {
       return new Response(null, { status: 403 });
     const f = await req.formData(),
       p = String(f.get("product"));
+    if (f.get("action") === "enable-eur") {
+      await enableEuro(env.DB);
+      return Response.redirect(new URL("/admin/store", req.url).href, 303);
+    }
     if (!Object.hasOwn(catalog, p)) return new Response(null, { status: 400 });
     await env.DB.prepare("INSERT OR REPLACE INTO store_switch VALUES(?,?)")
       .bind(p, f.get("stop") === "1" ? 1 : 0)
       .run();
     return Response.redirect(new URL("/admin/store", req.url).href, 303);
   }
+  const eur = await euroReady(env.DB);
+  const starPrices = stars(env);
   const active = await offers(env),
     allowed = products(env);
   const [orders, traffic, watch, issues] = await env.DB.batch<
     Record<string, unknown>
   >([
     env.DB.prepare(
-      "SELECT product,status,currency,count(*) AS orders,sum(amount_minor)/100.0 AS total FROM commerce_orders WHERE created_at>=datetime('now','-7 days') GROUP BY product,status,currency",
+      "SELECT product,status,currency,count(*) AS orders,sum(amount_minor)/CASE WHEN currency='XTR' THEN 1.0 ELSE 100.0 END AS total FROM commerce_orders WHERE created_at>=datetime('now','-7 days') GROUP BY product,status,currency",
     ),
     env.DB.prepare(
       "SELECT day,country,network,lang,product,event,n FROM store_events WHERE day>=date('now','-6 days') ORDER BY day DESC,n DESC LIMIT 200",
@@ -93,11 +101,12 @@ export async function storeAdmin(req: Request, env: Env) {
       "SELECT count(*) AS subscriptions,count(distinct author) AS authors FROM store_following",
     ),
     env.DB.prepare(
-      "SELECT id,product,status,created_at FROM commerce_orders WHERE status IN ('paid','refund_pending','failed') ORDER BY updated_at DESC LIMIT 50",
+      "SELECT id,product,status,currency,amount_minor,created_at FROM commerce_orders WHERE status IN ('paid','refund_pending','failed') ORDER BY updated_at DESC LIMIT 50",
     ),
   ]);
   return new Response(
     `<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Продажи</title><style>body{font:16px system-ui;max-width:920px;margin:auto;padding:20px;color:#192838}table{border-collapse:collapse;width:100%}td,th{padding:9px;border-bottom:1px solid #ddd;text-align:left}div{overflow:auto}form{padding:8px}button{padding:6px}</style><a href="/admin">← Админка</a><h1>Продажи</h1><p>Остановка новых продаж сохраняет купленные права.</p>
+${eur ? "<p>Английская версия · EUR · международные карты RollyPay. Проверьте доступность intl_card в кассе.</p>" : '<form method="post"><p>Для английской версии пока действуют цены в рублях. Обновление D1 (0008) сохранит заказы и включит цены в евро. Сначала проверьте доступность intl_card в кассе.</p><button name="action" value="enable-eur">Обновить D1 и включить EUR</button></form>'}
 ${Object.values(catalog)
   .map(
     (p) =>
@@ -107,7 +116,8 @@ ${Object.values(catalog)
       p.product +
       " · " +
       p.amountMinor / 100 +
-      " ₽ " +
+      " ₽ · €" + (EUR_CENTS[p.product] / 100).toFixed(2) + " " +
+      (starPrices[p.product] ? "· " + starPrices[p.product] + " Stars " : "") +
       (allowed.includes(p.product)
         ? '<button name="stop" value="' +
           (active.includes(p.product) ? 1 : 0) +

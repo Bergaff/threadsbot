@@ -142,7 +142,7 @@ const id=await this.db.createTicket(m.from!.id,m.from!.username||String(m.from!.
   await this.tg.sendMessage(cid,value);
   if(this.env.STORE_ENABLED==="1"){
     const rows=await this.env.DB.prepare("SELECT product,currency,count(*) n,sum(amount_minor) amount,sum(CASE WHEN created_at>=? THEN 1 ELSE 0 END) today FROM commerce_orders WHERE status='fulfilled' AND created_at>=? GROUP BY product,currency").bind(new Date(Date.now()-86400000).toISOString(),new Date(Date.now()-7*86400000).toISOString()).all<{product:string;currency:string;n:number;amount:number;today:number}>();
-    await this.tg.sendMessage(cid,"Выдано за 24ч / 7д · сумма за 7д до комиссий\n"+(rows.results.map(r=>r.product+" "+r.today+" / "+r.n+" · "+r.amount/(r.currency==="RUB"?100:1)+" "+r.currency).join("\n")||"0"));
+    await this.tg.sendMessage(cid,"Выдано за 24ч / 7д · сумма за 7д до комиссий\n"+(rows.results.map(r=>r.product+" "+r.today+" / "+r.n+" · "+r.amount/(r.currency==="XTR"?1:100)+" "+r.currency).join("\n")||"0"));
   }
   // Отдельные окна, чтобы большой отчёт не превышал лимит сообщения Telegram.
   if(this.env.BROWSER_LIFECYCLE_METRICS==="1") {

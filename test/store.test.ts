@@ -12,7 +12,7 @@ describe("opt-in storefront", () => {
     expect(
       products({
         STORE_ENABLED: "1",
-        SITE_AUTH_SECRET: "test",
+        SITE_AUTH_SECRET: "test", TELEGRAM_TOKEN:"test", WEBHOOK_SECRET:"test",
         STORE_PRODUCTS: "day,watch",
         STORE_STARS: '{"day":20,"watch":-1,"premium":1}',
       } as Env),

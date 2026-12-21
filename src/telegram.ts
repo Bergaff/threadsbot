@@ -62,7 +62,7 @@ export class Telegram {
     return this.call("answerPreCheckoutQuery", { pre_checkout_query_id: id, ok, ...(!ok?{error_message:"Invoice expired or unavailable"}:{}) });
   }
   sendInvoice(chat_id: number, title: string, description: string, payload: string, amount: number): Promise<unknown> {
-    return this.call("sendInvoice", { chat_id, title, description, payload, currency: "XTR", prices: [{ label: title, amount }] });
+    return this.call("sendInvoice", { chat_id, title, description, payload, provider_token: "", currency: "XTR", prices: [{ label: title, amount }] });
   }
   async sendPhoto(chatId: number, bytes: Uint8Array, caption: string): Promise<unknown> {
     const form = new FormData();

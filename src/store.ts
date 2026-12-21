@@ -1,3 +1,4 @@
+import { euroReady } from "./storeSchema";
 import { stars } from "./storeStars";
 import { Telegram } from "./telegram";
 import type { Env } from "./config";
@@ -150,6 +151,7 @@ export async function settle(env: Env, ev: RollyEvent, test: boolean) {
     .bind(order, ev.payment_id || "")
     .first<{
       amount_minor: number;
+      currency: string;
       terminal: string;
       status: string;
       product: string;
@@ -159,7 +161,8 @@ export async function settle(env: Env, ev: RollyEvent, test: boolean) {
   if (
     test ||
     row.terminal !== env.ROLLYPAY_TERMINAL_ID ||
-    ev.currency !== "RUB" ||
+    (row.currency !== "RUB" && row.currency !== "EUR") ||
+    ev.currency !== row.currency ||
     !/^\d+(\.\d{1,2})?$/.test(String(ev.amount)) ||
     Math.round(Number(ev.amount) * 100) !== row.amount_minor
   )
@@ -205,10 +208,11 @@ export async function settle(env: Env, ev: RollyEvent, test: boolean) {
     await db.batch([
       event,
       sql(
-        "INSERT OR IGNORE INTO commerce_payment_charges VALUES('rolly',?,?,?,'RUB',?)",
+        "INSERT OR IGNORE INTO commerce_payment_charges VALUES('rolly',?,?,?,?,?)",
         ev.payment_id,
         order,
         row.amount_minor,
+        row.currency,
         now,
       ),
       sql(
@@ -462,7 +466,7 @@ export async function storeApi(req: Request, env: Env) {
         owner,
       ),
       s(
-        "SELECT product,status,author_id,created_at FROM commerce_orders WHERE owner_id=? ORDER BY created_at DESC LIMIT 20",
+        "SELECT id,product,status,author_id,created_at,amount_minor,currency FROM commerce_orders WHERE owner_id=? ORDER BY created_at DESC LIMIT 20",
         owner,
       ),
       s(
@@ -485,6 +489,7 @@ export async function storeApi(req: Request, env: Env) {
       active,
       stars: stars(env),
       web: webProducts(env),
+      webCurrency: lang === "en" && await euroReady(db) ? "EUR" : "RUB",
       exportsUsed: (used.results[0] as { n: number }).n,
       count: snapshot(author, preview?.posts || []).length,
       orders: orders.results,
@@ -516,9 +521,14 @@ export async function storeApi(req: Request, env: Env) {
       ).run();
     return json({ ok: true });
   }
+  if (action === "link" && author && !linked && !author.endsWith(".") && !author.includes("..")) {
+    // Binding creates no subscription. Paid author-specific orders still check the profile below.
+    return json({ok:true,...(await createWatchLink(db, owner, author, null, now))});
+  }
   const p = product as Product;
   if (!Object.hasOwn(catalog, p)) return fail("product");
-  const terms = commerceTermsSnapshot(p);
+  const euro = action === "buy" && body.method === "web" && lang === "en" && await euroReady(db);
+  const terms = commerceTermsSnapshot(p, euro ? "EUR" : "RUB");
   const bound = terms.authorBound ? author : null;
   const cached = bound
     ? await new Database(env).cache<ProfileData>(author, "web_profile")
@@ -532,11 +542,6 @@ export async function storeApi(req: Request, env: Env) {
       cached.profile.username?.toLowerCase().replace(/^@/, "") !== author)
   )
     return fail("refresh_profile");
-  if (action === "link" && author && !linked)
-    return json({
-      ok: true,
-      ...(await createWatchLink(db, owner, author, null, now)),
-    });
   if (p === "watch" && !linked) return fail("link_first");
   const existing = await s(
     "SELECT id,product FROM store_active WHERE owner_id=? AND (product='premium' OR (product=? AND author_id IS ?)) ORDER BY product='premium' DESC",
@@ -603,9 +608,16 @@ export async function storeApi(req: Request, env: Env) {
   )
     return fail("already_active");
   const xtr = body.method === "stars";
+  if (!xtr && body.method !== "web") return fail("method");
+  // Old pages do not send a quote. Never change a displayed currency at checkout.
+  if (!xtr && ((body.currency || "RUB") !== terms.currency ||
+      (body.amountMinor !== undefined && body.amountMinor !== String(terms.amountMinor))))
+    return fail("price_changed", 409);
   const price = xtr ? stars(env)[p] : terms.amountMinor;
   if (!price || (!xtr && !webProducts(env).includes(p)))
     return fail("unavailable");
+  if (xtr && (body.currency !== "XTR" || body.amountMinor !== String(price)))
+    return fail("price_changed", 409);
   const link = xtr
     ? await s(
         "SELECT telegram_user_id FROM commerce_watch_links WHERE owner_id=?",
@@ -615,19 +627,22 @@ export async function storeApi(req: Request, env: Env) {
   if (xtr && !link) return fail("link_first");
   const order = (xtr ? "xshop_" : "shop_") + id(),
     stamp = iso(now);
+  // Telegram pre-checkout rejects an invoice after 15 minutes. Release that checkout slot.
+  await s("UPDATE commerce_orders SET status='cancelled',updated_at=? WHERE owner_id=? AND product=? AND author_id IS ? AND currency='XTR' AND status IN ('created','pending') AND created_at<=?",
+    stamp,owner,p,bound,iso(now-900000)).run();
   const created = await s(
     "INSERT OR IGNORE INTO commerce_orders VALUES(?,?,?,?,?,?,?,?,?,?,?)",
     order,
     owner,
     p,
     price,
-    xtr ? "XTR" : "RUB",
+    xtr ? "XTR" : terms.currency,
     terms.policyVersion,
     JSON.stringify({
       ...terms,
       lang,
       amountMinor: price,
-      currency: xtr ? "XTR" : "RUB",
+      currency: xtr ? "XTR" : terms.currency,
     }),
     bound,
     "created",
@@ -652,7 +667,7 @@ export async function storeApi(req: Request, env: Env) {
         order,
         price,
       );
-      return json({ ok: true, sent: true });
+      return json({ ok: true, sent: true, order });
     } catch {
       await s(
         "UPDATE commerce_orders SET status='failed' WHERE id=? AND status='pending'",
@@ -666,9 +681,12 @@ export async function storeApi(req: Request, env: Env) {
     env.SITE_URL || url.origin,
   );
   back.searchParams.set("purchases", "1");
+  back.searchParams.set("lang", lang);
   const result = await createRollyPayment(env, {
     orderId: order,
     amount: terms.amountMinor / 100,
+    currency: terms.currency,
+    method: euro ? "intl_card" : undefined,
     description: "Threads Viewer " + p,
     successUrl: back.href,
     failUrl: back.href,

@@ -63,11 +63,11 @@ export async function watchBot(env: Env, u: TelegramUpdate, tg: Telegram) {
       await tg.sendMessage(
         uid,
         tr(
-          "Разрешить уведомления от Threads Viewer для @",
-          "Allow notifications from Threads Viewer for @",
+          "Связать Telegram с сайтом Threads Viewer для покупок и уведомлений? Подтверждайте только свой запрос со страницы @",
+          "Link Telegram to Threads Viewer for purchases and alerts? Confirm only your own request from the page of @",
         ) +
           intent.author +
-          "?",
+          ".",
         {
           inline_keyboard: [
             [

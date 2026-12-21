@@ -1,11 +1,11 @@
 /** Экспериментальный каталог изолирован от старых PLANS. Доступность проверяет store.offers. */
-export const COMMERCE_POLICY_VERSION = "2026-12-21-v2" as const;
+export const COMMERCE_POLICY_VERSION = "2026-12-21-v3" as const;
 export type CommerceProduct = "history" | "day" | "export" | "watch" | "premium";
 export type OfferChannel = "web" | "telegram";
 export interface CommerceTerms {
   readonly product: CommerceProduct;
   readonly amountMinor: number;
-  readonly currency: "RUB";
+  readonly currency: "RUB" | "EUR";
   readonly durationSeconds: number;
   readonly maxPosts: number;
   readonly authorBound: boolean;
@@ -44,8 +44,13 @@ export function commerceSaleAvailable(_product: CommerceProduct, _channel: Offer
 }
 
 /** Отдельная копия фиксируемых условий, не ссылка на изменяемую конфигурацию. */
-export function commerceTermsSnapshot(product: CommerceProduct): CommerceTerms & {policyVersion: typeof COMMERCE_POLICY_VERSION} {
-  return {...COMMERCE_CATALOG[product], policyVersion: COMMERCE_POLICY_VERSION};
+export const EUR_CENTS: Readonly<Record<CommerceProduct, number>> = Object.freeze({
+  history: 100, day: 129, export: 149, watch: 199, premium: 299,
+});
+
+export function commerceTermsSnapshot(product: CommerceProduct, currency: "RUB" | "EUR" = "RUB"): CommerceTerms & {policyVersion: typeof COMMERCE_POLICY_VERSION} {
+  const terms = COMMERCE_CATALOG[product];
+  return {...terms, currency, amountMinor: currency === "EUR" ? EUR_CENTS[product] : terms.amountMinor, policyVersion: COMMERCE_POLICY_VERSION};
 }
 
 export interface CommerceEntitlement {

@@ -4,12 +4,16 @@ import {
   COMMERCE_CATALOG as catalog,
   type CommerceProduct,
 } from "./commerceCatalog";
+export const DEFAULT_STARS: Readonly<Record<CommerceProduct, number>> = Object.freeze({
+  history: 20, day: 30, export: 35, watch: 60, premium: 90,
+});
+
 export function stars(env: Env) {
   const prices: Partial<Record<CommerceProduct, number>> = {};
-  if (env.STORE_ENABLED !== "1" || !env.SITE_AUTH_SECRET || !env.STORE_STARS)
+  if (env.STORE_ENABLED !== "1" || !env.SITE_AUTH_SECRET || !env.TELEGRAM_TOKEN || !env.WEBHOOK_SECRET)
     return prices;
   try {
-    const values = JSON.parse(env.STORE_STARS);
+    const values = env.STORE_STARS === undefined ? DEFAULT_STARS : JSON.parse(env.STORE_STARS);
     for (const p of Object.keys(catalog) as CommerceProduct[]) {
       const n = values[p];
       if (
@@ -72,6 +76,13 @@ export async function starUpdate(
   const charge = (paid || refund)?.telegram_payment_charge_id;
   if (!valid || !charge || !uid) throw Error("Unmatched store payment");
   if (refund) {
+    const charged = await s(
+      "SELECT order_id FROM commerce_payment_charges WHERE provider='stars' AND charge_id=?",
+      charge,
+    ).first<{order_id:string}>();
+    if (charged && charged.order_id !== order) throw Error("Unmatched Stars refund");
+    if (!charged && (row.status === "paid" || row.status === "fulfilled" || row.status === "refund_pending"))
+      throw Error("Unknown Stars charge");
     await db.batch([
       s(
         "UPDATE commerce_orders SET status='refunded',updated_at=? WHERE id=?",
@@ -79,7 +90,7 @@ export async function starUpdate(
         order,
       ),
       s(
-        "UPDATE commerce_entitlements SET revoked_at=? WHERE order_id=?",
+        "UPDATE commerce_entitlements SET revoked_at=coalesce(revoked_at,?) WHERE order_id=?",
         now,
         order,
       ),
@@ -118,8 +129,8 @@ export async function starUpdate(
     await tg.sendMessage(
       uid,
       JSON.parse(row.terms_json).lang === "ru"
-        ? "Оплата принята. Статус в «Мои покупки». Помощь /paysupport"
-        : "Payment received. Check My purchases. Help /paysupport",
+        ? "Оплата принята. Вернитесь на сайт в том же браузере и нажмите «Проверить оплату». Помощь /paysupport"
+        : "Payment received. Return to the same browser and tap Check payment. Help /paysupport",
     );
   return true;
 }
