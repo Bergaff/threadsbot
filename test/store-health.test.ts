@@ -7,7 +7,7 @@ it("keeps missing settings visible when D1 is unavailable, without exposing secr
     SITE_AUTH_SECRET:"secret-hidden", ROLLYPAY_API_KEY:"secret-hidden",
   } as Env)).text();
   expect(html).toContain("STORE_ENABLED=1");
-  expect(html).toContain("history,day,export,watch,premium");
+  expect(html).toContain("history,day,watch,premium");
   expect(html).toContain("Проверьте привязку DB");
   expect(html).not.toContain("secret-hidden");
 });

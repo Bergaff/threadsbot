@@ -71,3 +71,15 @@ export function commerceSessionCookie(token:string, maxAge=COMMERCE_SESSION_SECO
   if(!TOKEN.test(token)||!Number.isSafeInteger(maxAge)||maxAge<0||maxAge>COMMERCE_SESSION_SECONDS)throw new RangeError("Invalid cookie");
   return `__Host-commerce=${token}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${maxAge}`;
 }
+
+// Replace only the current owner's unused code while their session is still valid.
+export async function renewRecovery(db:D1Database, token:string, now:number) {
+  const hash=await digest("session",token), code=randomToken();
+  const current="SELECT owner_id FROM commerce_sessions WHERE token_hash=? AND revoked_ms IS NULL AND expires_ms>?";
+  const [,insert]=await db.batch([
+    db.prepare("DELETE FROM commerce_recovery_codes WHERE used_ms IS NULL AND owner_id IN ("+current+")").bind(hash,now),
+    db.prepare("INSERT INTO commerce_recovery_codes(code_hash,owner_id,created_ms) SELECT ?,owner_id,? FROM ("+current+")")
+      .bind(await digest("recovery",code),now,hash,now)
+  ]);
+  return insert.meta.changes ? code : null;
+}

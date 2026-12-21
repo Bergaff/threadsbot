@@ -8,13 +8,14 @@ export const DEFAULT_STARS: Readonly<Record<CommerceProduct, number>> = Object.f
   history: 20, day: 30, export: 35, watch: 60, premium: 90,
 });
 
-export function stars(env: Env) {
+export function stars(env: Env, includeLegacy = false) {
   const prices: Partial<Record<CommerceProduct, number>> = {};
   if (env.STORE_ENABLED !== "1" || !env.SITE_AUTH_SECRET || !env.TELEGRAM_TOKEN || !env.WEBHOOK_SECRET)
     return prices;
   try {
     const values = env.STORE_STARS === undefined ? DEFAULT_STARS : JSON.parse(env.STORE_STARS);
     for (const p of Object.keys(catalog) as CommerceProduct[]) {
+      if (p === "export" && !includeLegacy) continue;
       const n = values[p];
       if (
         Number.isSafeInteger(n) &&
@@ -61,7 +62,7 @@ export async function starUpdate(
   if (pre) {
     const enabled =
       valid &&
-      stars(env)[row.product] === row.amount_minor &&
+      stars(env, true)[row.product] === row.amount_minor &&
       !(await s(
         "SELECT 1 FROM store_switch WHERE product=? AND stopped=1",
         row.product,

@@ -4,7 +4,7 @@ import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import assert from "node:assert/strict";
 const source = `
 import {settle,activate,rights,limitedComments,storeApi,account,snapshot} from './src/store'
-import {createCommerceSession,commerceSessionCookie} from './src/commerceSession'
+import {createCommerceSession,recoverCommerceSession,commerceSessionCookie} from './src/commerceSession'
 import {commerceTermsSnapshot} from './src/commerceCatalog'
 import {watchBot,runStore} from './src/storeWatch'
 import {starUpdate} from './src/storeStars'
@@ -79,6 +79,11 @@ const config={...env,STORE_ENABLED:'1',STORE_PRODUCTS:'day',ROLLYPAY_API_KEY:'fa
 const salesPage=async()=>await (await storeAdmin(new Request('https://x.test/admin/store'),config)).text()
 const before=await salesPage()
 check(before.includes('Все 40 объектов найдены')&&before.includes('Обновить D1 и включить EUR')&&!before.includes('€1.29'),'RUB dashboard before upgrade')
+const requestShop=(token,action,params={})=>storeApi(new Request('https://x.test/store/api',{method:'POST',headers:{cookie:commerceSessionCookie(token).split(';')[0],origin:'https://x.test','Content-Type':'application/json'},body:JSON.stringify({action,lang:'en',...params})}),config)
+check(!(await (await requestShop(sessionToken,'status')).json()).web.length,'no English RUB fallback')
+const renew=async()=> (await (await requestShop(sessionToken,'renew_recovery')).json()).recovery
+const old=await renew(),fresh=await renew()
+check(old&&fresh&&old!==fresh&&!await recoverCommerceSession(db,old,Date.now()),'retire old recovery')
 const upgrade=()=>storeAdmin(new Request('https://x.test/admin/store',{method:'POST',headers:{origin:'https://x.test'},body:new URLSearchParams({action:'enable-eur'})}),config)
 check((await upgrade()).status===303,'upgrade')
 check((await upgrade()).status===303,'repeat upgrade')
@@ -96,12 +101,17 @@ const checkout=await buy('EUR','129')
 check(checkout.ok,'EUR checkout '+await checkout.text())
 const euro=await s("SELECT * FROM commerce_orders WHERE owner_id=?",en.ownerId).first()
 check(euro.currency==='EUR'&&euro.amount_minor===129&&JSON.parse(euro.terms_json).currency==='EUR','order snapshot')
+const resume=token=>requestShop(token,'checkout',{order:euro.id})
+check((await (await resume(en.sessionToken)).json()).url==='https://pay.test/checkout','resume same checkout')
+check(!(await resume(sessionToken)).ok,'foreign checkout')
+check((await buy('EUR','129')).status===409,'no duplicate')
 const evt={order_id:euro.id,payment_id:'pay-eur',status:'paid',currency:'EUR',amount:'1.29'}
 check(!(await settle(config,{...evt,currency:'RUB'},false)).ok,'currency mismatch')
 check(!(await settle(config,{...evt,amount:'1.00'},false)).ok,'price mismatch')
 check(!(await rights(db,en.ownerId,'a')).all,'invalid payments rejected')
 await settle(config,evt,false)
 await settle(config,evt,false)
+check(!(await resume(en.sessionToken)).ok,'paid order closed')
 check((await rights(db,en.ownerId,'a')).all,'access in EUR')
 check((await s("SELECT count(*) n FROM commerce_payment_charges WHERE currency='EUR' AND amount_minor=129").first()).n===1,'one charge')
 await settle(config,{...evt,status:'refunded'},false)
@@ -124,6 +134,7 @@ check(code.length===6&&(await site('confirm',{code,token:startParameter})).ok,'l
 check(!(await site('buy',{amountMinor:'1'})).ok,'wrong quote rejected')
 const invoice=await (await site('buy')).json()
 check(invoice.sent,'sent invoice '+JSON.stringify(invoice))
+check((await (await site('checkout',{order:invoice.order})).json()).sent,'resume Stars')
 const pre={id:'pre',from:msg.from,invoice_payload:invoice.order,currency:'XTR',total_amount:30}
 let accepted=false
 await starUpdate(starEnv,{pre_checkout_query:pre},{answerPreCheckoutQuery:async(id,ok)=>{accepted=ok}})
@@ -163,6 +174,7 @@ const result = await build({
   platform: "browser",
   target: "es2022",
 });
+let checkoutId;
 const mf = new Miniflare(
   convertV4MiniflareOptions({
     modules: true,
@@ -170,6 +182,11 @@ const mf = new Miniflare(
     compatibilityDate: "2026-08-15",
     d1Databases: ["DB"],
     outboundService: async request => {
+      if (request.method==="GET") {
+        assert.match(request.url,/payments[/]pay-eur$/);
+        assert.equal(request.headers.get("X-API-Key"),"fake");
+        return Response.json({payment_id:"pay-eur",order_id:checkoutId,amount:"1.29",payment_currency:"EUR",status:"created",pay_url:"https://pay.test/checkout"});
+      }
       const body = await request.json();
       if (request.url==="https://api.telegram.org/bottest/sendInvoice") {
         assert.equal(body.chat_id,789);
@@ -178,6 +195,7 @@ const mf = new Miniflare(
         assert.match(body.payload,/^xshop_/);
         return Response.json({ok:true,result:{message_id:123}});
       }
+      checkoutId=body.order_id;
       assert.equal(body.amount,"1.29");
       assert.equal(body.payment_currency,"EUR");
       assert.equal(body.payment_method,"intl_card");

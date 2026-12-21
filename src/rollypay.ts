@@ -252,3 +252,23 @@ export async function createRollyPaymentEur(env: Env, input: RollyCreateInput & 
   const rub = await createRollyPayment(env, { ...rest, amount: rubFallback, currency: "RUB", method: undefined, orderId: rest.orderId + "r" });
   return { ...rub, fallback: true, eurError: eur.error };
 }
+
+// Read only. Entitlements still require the signed webhook.
+export async function lookupRollyPayment(env: Env, paymentId: string) {
+  const apiKey = env.ROLLYPAY_API_KEY?.trim();
+  if (!apiKey || rollypayTestMode(env)) return null;
+  for (const base of bases(env)) {
+    try {
+      const response = await fetch(`${base}/api/v1/payments/${encodeURIComponent(paymentId)}`, {
+        headers: { Accept: "application/json", "X-API-Key": apiKey, "X-Nonce": nonce() },
+        redirect: "manual", signal: AbortSignal.timeout(5000),
+      });
+      if (response.ok) return await response.json<{
+        payment_id:string; order_id:string; amount:string; payment_currency:string;
+        status:string; pay_url?:string;
+      }>();
+      if (response.status < 500 && response.status !== 404) break;
+    } catch { /* try the alternate API endpoint */ }
+  }
+  return null;
+}

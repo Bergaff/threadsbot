@@ -12,6 +12,7 @@ import {
   createCommerceSession,
   findCommerceOwner,
   recoverCommerceSession,
+  renewRecovery,
   commerceSessionCookie,
 } from "./commerceSession";
 import { createWatchLink, confirmWatchLink } from "./commerceWatchLink";
@@ -27,6 +28,7 @@ import {
 } from "./commerceCommentQuota";
 import {
   createRollyPayment,
+  lookupRollyPayment,
   rollypayConfigured,
   rollypayTestMode,
   type RollyEvent,
@@ -64,7 +66,7 @@ export function webProducts(env: Env) {
   )
     return [];
   return (Object.keys(catalog) as Product[]).filter((p) =>
-    env.STORE_PRODUCTS?.split(",").includes(p),
+    p !== "export" && env.STORE_PRODUCTS?.split(",").includes(p),
   );
 }
 export function products(env: Env) {
@@ -454,19 +456,50 @@ export async function storeApi(req: Request, env: Env) {
     ).run();
     return json({ ok: true });
   }
+  if (action === "renew_recovery") {
+    const recovery = await renewRecovery(db, session(req), now);
+    return recovery ? json({ok:true,recovery}) : fail("session_required",401);
+  }
+  if (action === "checkout" && body.order) {
+    const row = await s(
+      `SELECT o.currency,o.created_at,o.amount_minor,i.payment_id,i.terminal FROM commerce_orders o
+       LEFT JOIN store_invoices i ON i.order_id=o.id
+       WHERE o.id=? AND o.owner_id=? AND o.status='pending'`,
+      body.order, owner,
+    ).first<{currency:string;created_at:string;amount_minor:number;payment_id:string|null;terminal:string|null}>();
+    if (!row) return fail("check_status",409);
+    if (row.currency==="XTR")
+      return Date.parse(row.created_at)+900000>now
+        ? json({ok:true,sent:true,order:body.order}) : fail("check_status",409);
+    if (!row.payment_id || row.terminal !== env.ROLLYPAY_TERMINAL_ID) return fail("missing_url",409);
+    const bill = await lookupRollyPayment(env,row.payment_id);
+    if (!bill || bill.payment_id !== row.payment_id || bill.order_id !== body.order ||
+        bill.payment_currency !== row.currency || Math.round(Number(bill.amount)*100) !== row.amount_minor)
+      return fail("missing_url",409);
+    if (bill.status === "expired" || bill.status === "canceled") {
+      await s("UPDATE commerce_orders SET status='cancelled',updated_at=? WHERE id=? AND owner_id=? AND status='pending'",
+        iso(now),body.order,owner).run();
+      return fail("expired_invoice",409);
+    }
+    if (bill.status !== "created") return fail("check_status",409);
+    if (!bill.pay_url?.startsWith("https://")) return fail("missing_url",409);
+    return json({ok:true,url:bill.pay_url});
+  }
   if (action === "init") return json({ ok: true });
   if (action === "status") {
     const preview =
       author && /^[a-z0-9_][a-z0-9._]{0,29}$/.test(author)
         ? await new Database(env).cache<ProfileData>(author, "web_profile")
         : null;
+    const webReady = lang === "ru" || await euroReady(db);
     const [used, orders, files, subs, plans] = await db.batch([
       s(
         "SELECT count(*) n FROM store_usage JOIN store_active ON entitlement=id WHERE owner_id=?",
         owner,
       ),
       s(
-        "SELECT id,product,status,author_id,created_at,amount_minor,currency FROM commerce_orders WHERE owner_id=? ORDER BY created_at DESC LIMIT 20",
+        "SELECT id,product,CASE WHEN currency='XTR' AND status IN ('created','pending') AND created_at<=? THEN 'cancelled' ELSE status END AS status,author_id,created_at,amount_minor,currency FROM commerce_orders WHERE owner_id=? ORDER BY status IN ('created','pending') DESC, created_at DESC LIMIT 50",
+        iso(now-900000),
         owner,
       ),
       s(
@@ -488,8 +521,8 @@ export async function storeApi(req: Request, env: Env) {
       linked,
       active,
       stars: stars(env),
-      web: webProducts(env),
-      webCurrency: lang === "en" && await euroReady(db) ? "EUR" : "RUB",
+      web: webReady ? webProducts(env) : [],
+      webCurrency: lang === "en" ? "EUR" : "RUB",
       exportsUsed: (used.results[0] as { n: number }).n,
       count: snapshot(author, preview?.posts || []).length,
       orders: orders.results,
@@ -528,6 +561,7 @@ export async function storeApi(req: Request, env: Env) {
   const p = product as Product;
   if (!Object.hasOwn(catalog, p)) return fail("product");
   const euro = action === "buy" && body.method === "web" && lang === "en" && await euroReady(db);
+  if (action === "buy" && body.method === "web" && lang === "en" && !euro) return fail("unavailable");
   const terms = commerceTermsSnapshot(p, euro ? "EUR" : "RUB");
   const bound = terms.authorBound ? author : null;
   const cached = bound

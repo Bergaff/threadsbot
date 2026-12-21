@@ -16,7 +16,7 @@ const schema = {
 async function telegramStatus(env: Env, host: string) {
   try {
     const res = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_TOKEN}/getWebhookInfo`, {
-      signal: AbortSignal.timeout(4000), redirect: "error",
+      signal: AbortSignal.timeout(4000), redirect: "manual",
     });
     const data = await res.json<{ok:boolean;result?:{url:string;allowed_updates?:string[];pending_update_count?:number}}>();
     const info = data.result;
@@ -34,12 +34,12 @@ export async function storeHealth(env: Env, url: URL) {
   const add = (name:string, value:string) => rows.push({Проверка:name,Результат:value});
   const enabled = env.STORE_ENABLED === "1";
   add("STORE_ENABLED",enabled ? "Включён" : env.STORE_ENABLED === undefined ? "Отсутствует. Добавьте STORE_ENABLED=1" : "Выключен. Для включения задайте 1");
-  const expected = Object.keys(COMMERCE_CATALOG);
+  const expected = Object.keys(COMMERCE_CATALOG).filter(p=>p!=="export");
   const items = env.STORE_PRODUCTS?.split(",") || [];
   const missing = expected.filter(p=>!items.includes(p));
   add("STORE_PRODUCTS", !env.STORE_PRODUCTS ? "Не задано. Для всех товаров укажите " + expected.join(",") :
-    (missing.length ? "Не включены " + missing.join(", ") : "Все пять товаров") +
-    (items.some(p=>!expected.includes(p)) ? ". Уберите пробелы или неизвестные коды" : ""));
+    (missing.length ? "Не включены " + missing.join(", ") : "Все четыре товара") +
+    (items.some(p=>p!=="export"&&!expected.includes(p)) ? ". Уберите пробелы или неизвестные коды" : ""));
   add("STORE_LIMITS",env.STORE_LIMITS==="1" ? "Включено при доступном предложении" : "Чтение без ограничений магазина");
   add("SITE_AUTH_SECRET",env.SITE_AUTH_SECRET ? "Задан" : "Отсутствует");
   let ready = false;

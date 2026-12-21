@@ -55,7 +55,8 @@ it.each(["ru","en"] as const)("shows card and Telegram prices before linking (%s
   try {
     await (window as any).shopOpen("prices");
     const buttons=Array.from(modal.querySelectorAll("button"));
-    for(const price of ["20 Stars","30 Stars","35 Stars","60 Stars","90 Stars",...(lang==="ru"?["29 ₽","49 ₽","59 ₽","99 ₽","149 ₽"]:["€1.00","€1.29","€1.49","€1.99","€2.99"])])
+    expect(modal.textContent).not.toMatch(/35 Stars|59 ₽|€1.49|CSV|HTML/)
+    for(const price of ["20 Stars","30 Stars","60 Stars","90 Stars",...(lang==="ru"?["29 ₽","49 ₽","99 ₽","149 ₽"]:["€1.00","€1.29","€1.99","€2.99"])])
       expect(buttons.some(b=>b.textContent?.endsWith(price))).toBe(true);
     buttons.find(b=>b.textContent?.endsWith("20 Stars"))!.click();
     await vi.waitFor(()=>expect(modal.querySelector("a")?.href).toBe("https://t.me/threadsreaderbot?start=test"));
@@ -66,4 +67,35 @@ it.each(["ru","en"] as const)("shows card and Telegram prices before linking (%s
     delete (window as any).shopInit;
     document.body.replaceChildren();
   }
+});
+
+it("resumes a pending invoice from prices and purchases without another buy",async()=>{
+ const {storePanel}=await import("../src/storeUi");
+ const [markup,js]=storePanel("author","ru").split("<script>");
+ document.body.innerHTML=markup;
+ const modal=document.querySelector("dialog")!;
+ modal.showModal=()=>{modal.open=true};
+ const calls:string[]=[];
+ const fetch=vi.fn(async(_:string,init:RequestInit)=>{
+   const {action,order}=JSON.parse(String(init.body));
+   calls.push(action);
+   return {json:async()=>({ok:true,sent:true,order,plans:[],subs:[],files:[],active:[],linked:true,
+     orders:[{id:"xshop_test",product:"day",status:"pending",amount_minor:30,currency:"XTR"}]})};
+ });
+ new Function("fetch",js.split("</script>")[0])(fetch);
+ try{
+   for(const mode of ["prices","account"]){
+     await (window as any).shopOpen(mode);
+     const resume=Array.from(modal.querySelectorAll("button")).find(b=>b.textContent?.includes("Продолжить оплату"));
+     expect(resume?.textContent).toContain("30 Stars");
+     resume!.click();
+     await vi.waitFor(()=>expect(modal.querySelector("a")?.href).toBe("https://t.me/threadsreaderbot"));
+   }
+   expect(calls.filter(a=>a==="checkout")).toHaveLength(2);
+   expect(calls).not.toContain("buy");
+ }finally{
+   delete (window as any).shopOpen;
+   delete (window as any).shopInit;
+   document.body.replaceChildren();
+ }
 });
