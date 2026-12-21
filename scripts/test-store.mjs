@@ -76,9 +76,14 @@ check(!await s('SELECT uid FROM store_following WHERE uid=123').first(),'paused'
 check((await api('resume','watch','author')).ok,'resume')
 // Exercise the actual upgrade with existing RUB and Stars payments, events and rights.
 const config={...env,STORE_ENABLED:'1',STORE_PRODUCTS:'day',ROLLYPAY_API_KEY:'fake',ROLLYPAY_SIGNING_SECRET:'fake',SITE_AUTH_SECRET:'fake'}
+const salesPage=async()=>await (await storeAdmin(new Request('https://x.test/admin/store'),config)).text()
+const before=await salesPage()
+check(before.includes('Все 40 объектов найдены')&&before.includes('Обновить D1 и включить EUR')&&!before.includes('€1.29'),'RUB dashboard before upgrade')
 const upgrade=()=>storeAdmin(new Request('https://x.test/admin/store',{method:'POST',headers:{origin:'https://x.test'},body:new URLSearchParams({action:'enable-eur'})}),config)
 check((await upgrade()).status===303,'upgrade')
 check((await upgrade()).status===303,'repeat upgrade')
+const after=await salesPage()
+check(after.includes('€1.29')&&!after.includes('Обновить D1 и включить EUR'),'EUR dashboard after upgrade')
 check(!(await s('PRAGMA foreign_key_check').all()).results.length,'references intact')
 check((await s('SELECT COUNT(*) AS n FROM commerce_orders').first()).n===6,'orders retained')
 check((await s('SELECT COUNT(*) AS n FROM commerce_payment_charges').first()).n===6,'charges retained')

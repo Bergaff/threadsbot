@@ -7,6 +7,7 @@ import { percentile } from "./analytics";
 const now = () => new Date().toISOString();
 const since = (ms: number) => new Date(Date.now() - ms).toISOString();
 export type StateName =
+  | "store_cron_ok"
   | "last_button"
   | "last_username"
   | "waiting_support"

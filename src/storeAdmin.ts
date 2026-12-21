@@ -1,3 +1,4 @@
+import { storeHealth } from "./storeHealth";
 import type { Env } from "./config";
 import { stars } from "./storeStars";
 import { enableEuro, euroReady } from "./storeSchema";
@@ -31,7 +32,11 @@ function table(rows: Record<string, unknown>[]) {
 }
 // Called after verifyAdmin only.
 export async function storeAdmin(req: Request, env: Env) {
-  if (env.STORE_ENABLED !== "1") {
+  const health = req.method === "GET" ? await storeHealth(env,new URL(req.url)) : null;
+  const checks = health ? `<section><h2>Диагностика магазина</h2><p>Версия ${esc(env.VERSION || "не указана")}</p>
+    ${table(health.rows)}<p><a href="/admin/store?telegram=1">Проверить вебхук Telegram</a></p>
+    <p>Проверка настроек не создаёт счета и не подтверждает прохождение платежей.</p></section>` : "";
+  if (env.STORE_ENABLED !== "1" || (health && !health.ready)) {
     // An admin can inspect the catalog even before the commerce migrations.
     if (req.method !== "GET") return new Response(null, { status: 403 });
     const names = {
@@ -45,9 +50,9 @@ export async function storeAdmin(req: Request, env: Env) {
       `<!doctype html><html lang="ru"><meta charset="utf-8">
       <meta name="viewport" content="width=device-width, initial-scale=1"><title>Продажи</title>
       <style>body{color-scheme:light dark;background:Canvas;color:CanvasText;font:16px/1.5 system-ui;max-width:640px;margin:auto;padding:20px}
-      li{display:flex;justify-content:space-between;gap:12px;padding:12px 0;border-bottom:1px solid #8885}ul{padding:0}b{white-space:nowrap}code{overflow-wrap:anywhere}</style>
-      <a href="/admin">← Админка</a><h1>Продажи</h1><h2>Магазин выключен</h2>
-      <p>Покупатели не видят новые предложения. Здесь показаны цены из каталога.</p>
+      table{width:100%;border-collapse:collapse;table-layout:fixed}td,th{padding:8px;overflow-wrap:anywhere;border-bottom:1px solid #8885;text-align:left}li{display:flex;justify-content:space-between;gap:12px;padding:12px 0;border-bottom:1px solid #8885}ul{padding:0}b{white-space:nowrap}code{overflow-wrap:anywhere}</style>
+      <a href="/admin">← Админка</a><h1>Продажи</h1><h2>${env.STORE_ENABLED==="1" ? "Проверьте схему D1" : "Магазин выключен"}</h2>
+      ${checks}<h2>Цены каталога</h2>
       <ul>${Object.values(catalog)
         .map(
           (p) =>
@@ -58,7 +63,7 @@ export async function storeAdmin(req: Request, env: Env) {
             " ₽</b></li>",
         )
         .join("")}</ul>
-      <p>Для отчётов и управления подготовьте миграции D1 до 0007 включительно и расписание магазина. Затем задайте <code>STORE_ENABLED=1</code>. Список товаров для продажи задаётся отдельно через <code>STORE_PRODUCTS</code>.</p></html>`,
+      <p>Переменные Worker можно изменить в Settings → Variables and Secrets.</p></html>`,
       {
         headers: {
           "content-type": "text/html;charset=utf-8",
@@ -75,6 +80,8 @@ export async function storeAdmin(req: Request, env: Env) {
     const f = await req.formData(),
       p = String(f.get("product"));
     if (f.get("action") === "enable-eur") {
+      if (!(await storeHealth(env, new URL("/admin/store", req.url))).ready)
+        return new Response("Проверьте схему D1 до 0007", {status:409});
       await enableEuro(env.DB);
       return Response.redirect(new URL("/admin/store", req.url).href, 303);
     }
@@ -92,7 +99,7 @@ export async function storeAdmin(req: Request, env: Env) {
     Record<string, unknown>
   >([
     env.DB.prepare(
-      "SELECT product,status,currency,count(*) AS orders,sum(amount_minor)/CASE WHEN currency='XTR' THEN 1.0 ELSE 100.0 END AS total FROM commerce_orders WHERE created_at>=datetime('now','-7 days') GROUP BY product,status,currency",
+      "SELECT product,status,currency,count(*) AS orders,sum(amount_minor)/CASE WHEN currency='XTR' THEN 1.0 ELSE 100.0 END AS total FROM commerce_orders WHERE created_at>=strftime('%Y-%m-%dT%H:%M:%fZ','now','-7 days') GROUP BY product,status,currency",
     ),
     env.DB.prepare(
       "SELECT day,country,network,lang,product,event,n FROM store_events WHERE day>=date('now','-6 days') ORDER BY day DESC,n DESC LIMIT 200",
@@ -105,7 +112,7 @@ export async function storeAdmin(req: Request, env: Env) {
     ),
   ]);
   return new Response(
-    `<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Продажи</title><style>body{font:16px system-ui;max-width:920px;margin:auto;padding:20px;color:#192838}table{border-collapse:collapse;width:100%}td,th{padding:9px;border-bottom:1px solid #ddd;text-align:left}div{overflow:auto}form{padding:8px}button{padding:6px}</style><a href="/admin">← Админка</a><h1>Продажи</h1><p>Остановка новых продаж сохраняет купленные права.</p>
+    `<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Продажи</title><style>body{font:16px system-ui;max-width:920px;margin:auto;padding:20px;color:#192838}table{border-collapse:collapse;width:100%}td,th{overflow-wrap:anywhere;padding:9px;border-bottom:1px solid #ddd;text-align:left}div{overflow:auto}form{padding:8px}button{padding:6px}</style><a href="/admin">← Админка</a><h1>Продажи</h1><p>Остановка новых продаж сохраняет купленные права.</p>
 ${eur ? "<p>Английская версия · EUR · международные карты RollyPay. Проверьте доступность intl_card в кассе.</p>" : '<form method="post"><p>Для английской версии пока действуют цены в рублях. Обновление D1 (0008) сохранит заказы и включит цены в евро. Сначала проверьте доступность intl_card в кассе.</p><button name="action" value="enable-eur">Обновить D1 и включить EUR</button></form>'}
 ${Object.values(catalog)
   .map(
@@ -116,7 +123,7 @@ ${Object.values(catalog)
       p.product +
       " · " +
       p.amountMinor / 100 +
-      " ₽ · €" + (EUR_CENTS[p.product] / 100).toFixed(2) + " " +
+      " ₽ " + (eur ? "· €" + (EUR_CENTS[p.product] / 100).toFixed(2) + " " : "") +
       (starPrices[p.product] ? "· " + starPrices[p.product] + " Stars " : "") +
       (allowed.includes(p.product)
         ? '<button name="stop" value="' +
@@ -128,7 +135,7 @@ ${Object.values(catalog)
       "</form>",
   )
   .join("")}
-<h2>Заказы за 7 дней</h2>${table(orders.results)}<h2>Ожидание, ошибки и возвраты</h2>${table(issues.results)}<h2>Уведомления</h2>${table(watch.results)}<h2>Показы и клики за 7 дней</h2><p>События интерфейса, без проверки уникальности.</p>${table(traffic.results)}</html>`,
+${checks}<h2>Заказы за 7 дней</h2>${table(orders.results)}<h2>Ожидание, ошибки и возвраты</h2>${table(issues.results)}<h2>Уведомления</h2>${table(watch.results)}<h2>Показы и клики за 7 дней</h2><p>События интерфейса, без проверки уникальности.</p>${table(traffic.results)}</html>`,
     {
       headers: {
         "content-type": "text/html;charset=utf-8",

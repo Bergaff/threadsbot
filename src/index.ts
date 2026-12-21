@@ -1671,7 +1671,9 @@ export default {
 
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext) {
     if(controller.cron==="*/5 * * * *"){
-      if(env.STORE_ENABLED==="1")ctx.waitUntil(runStore(env))
+      if(env.STORE_ENABLED==="1")ctx.waitUntil(runStore(env).then(() =>
+        new Database(env).setState("store","store_cron_ok",String(Date.now())).catch(()=>console.warn("Store cron timestamp unavailable"))
+      ))
       return
     }
     if(env.STORE_ENABLED==="1")ctx.waitUntil(cleanStore(env.DB))
