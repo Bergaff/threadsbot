@@ -18,7 +18,8 @@ export function storePanel(author: string, lang: string) {
           premium: "Premium · 30 days · 5 authors and 5 exports",
         };
   return `<div id="store-toolbar" style="display:flex;flex-wrap:wrap;gap:8px;margin:12px 0">
-<button class="btn-sharp" onclick="shopOpen('watch')">🔔 ${lang === "ru" ? "Следить в Telegram" : "Telegram alerts"}</button>
+<button class="btn-sharp" onclick="shopOpen('prices')">${lang === "ru" ? "Тарифы" : "Pricing"}</button>
+<button class="btn-sharp" onclick="shopOpen('watch')">${lang === "ru" ? "Следить в Telegram" : "Telegram alerts"}</button>
 <button class="btn-sharp" onclick="shopOpen('export')">${lang === "ru" ? "Скачать" : "Download"}</button>
 <button class="btn-sharp" onclick="shopOpen('account')">${lang === "ru" ? "Мои покупки" : "My purchases"}</button></div>
 <dialog id="store-panel" style="margin:auto;width:min(420px,90vw);border:1px solid #8886;border-radius:20px;padding:20px;color:CanvasText;background:Canvas;max-height:85vh;overflow:auto;overflow-wrap:anywhere">
@@ -71,7 +72,7 @@ window.shopOpen=async function(mode,retry){
  if(mode==='watch'){
  line('@'+author+' · '+tr('Проверяем публичные посты примерно раз в 6 часов. Новые посты приходят в личный чат.','Public posts checked about every 6 hours. New posts arrive in your private chat.'))
  }
- if(!v.linked&&((mode==='watch'&&(premium||v.active.includes('watch')))||Object.keys(v.stars).length)){
+ if(!v.linked&&(((mode==='watch'||mode==='prices')&&(premium||v.active.includes('watch')))||Object.keys(v.stars).length)){
  const key='watch:'+author
  button(tr('Подключить Telegram','Connect Telegram'),async()=>{const link=await call('link',{product:'watch'});sessionStorage.setItem(key,link.startParameter);location.assign('https://t.me/threadsreaderbot?start='+link.startParameter)})
  if(sessionStorage.getItem(key))button(tr('Ввести код из бота','Enter bot code'),async()=>{const code=prompt('Telegram');if(code){await call('confirm',{code,token:sessionStorage.getItem(key)});sessionStorage.removeItem(key);await shopOpen(mode)}})
@@ -79,14 +80,16 @@ window.shopOpen=async function(mode,retry){
  if(mode==='export')line(tr('В текущей копии постов: ','Posts in the current snapshot: ')+(v.count||0))
  if(mode==='export')line(tr('До 100 доступных постов из текущей копии. Без медиафайлов.','Up to 100 available posts in the current snapshot. No media files.'))
  line(tr('Разовая оплата, без автопродления.','One-time payment. No automatic renewal.'))
- const list=mode==='history'?['history','day','premium']:mode==='comments'?['day','premium']:mode==='account'?['day','premium']:[mode]
+ if(mode==='prices'&&v.count<=${COMMERCE_POLICY.freePosts})line(tr('История доступна, когда найдено больше ${COMMERCE_POLICY.freePosts} постов.','History becomes available once more than ${COMMERCE_POLICY.freePosts} posts are found.'))
+ const list=mode==='prices'?['history','day','premium','export','watch']:mode==='history'?['history','day','premium']:mode==='comments'?['day','premium']:mode==='account'?['day','premium']:[mode]
  for(const p of list){
+ if(p==='history'&&!(v.count>${COMMERCE_POLICY.freePosts}))continue
  if(premium&&['export','watch'].includes(p)&&(p!=='watch'||v.linked))button(tr('Использовать Premium','Use Premium'),async()=>{await call('use',{product:p});await shopOpen('account')})
  if(premium||!v.active.includes(p)||v.plans.some(x=>x.product===p&&(!x.author_id||x.author_id===author)||p==='history'&&x.product==='day'))continue
  call('metric',{product:p,event:'view'}).catch(()=>{})
  for(const method of ['web','stars']){
  if(method==='web'&&!v.web.includes(p)||method==='stars'&&!v.stars[p])continue
- const label=names[p]+' · '+(method==='web'?terms[p].amountMinor/100+' ₽':v.stars[p]+' ⭐')
+ const label=names[p]+' · '+(method==='web'?terms[p].amountMinor/100+tr(' ₽',' RUB'):v.stars[p]+' Stars')
  if((p==='watch'||method==='stars')&&!v.linked){line(label);continue}
  button(label,async()=>{
  if(sessionStorage.getItem('storeRecovery'))return line(tr('Сначала сохраните код','Save the recovery code first'))

@@ -1,6 +1,6 @@
 import {starUpdate} from "./storeStars";
 import {account, storeApi, rights, limitedComments, offers, json as storeJson} from "./store";
-import { COMMERCE_POLICY } from "./commerceCatalog";
+import { COMMERCE_POLICY, profileFetchTarget } from "./commerceCatalog";
 import {runStore, cleanStore} from "./storeWatch";
 import {isolateStoreRequest} from "./cache";
 import { makeRequestMetric, writeRequestMetric, markJoined, markHttpFirst, markCommentRepeat } from "./experimentMetrics";
@@ -1040,7 +1040,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           }
         }
 
-        const target = Math.min(limitedProfiles.has(request) ? 21 : MORE_POSTS_MAX, Math.max(have, basePosts.length) + MORE_POSTS_STEP);
+        const target = profileFetchTarget(have, basePosts.length, limitedProfiles.has(request), MORE_POSTS_STEP, MORE_POSTS_MAX);
         const flightKey = `${username}#more${target}`;
         let morePromise = inFlightProfileFetches.get(flightKey);
         if (morePromise) markJoined(request, env.EXPERIMENT_REQUEST_METRICS === "1");
@@ -1054,6 +1054,9 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           const fresh = await morePromise;
           if (!isAdmin) {
             ctx.waitUntil(trackScrape(env, "more", fresh.status, fresh.data?.posts?.length || 0, Date.now() - reqStart, `@${username}`, fresh.error || "").catch(() => {}));
+          }
+          if (fresh.status === "access_restricted") {
+            return Response.json({ok:false,status:fresh.status,error:"Это закрытый профиль."},{status:403,headers:noStore});
           }
           if (fresh.status !== "ok" || !fresh.data) {
             await logSystem(env, "warn", "api", `[API_MORE] @${username}: скрапер вернул ${fresh.status}`);
@@ -1244,6 +1247,9 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           return res;
         }
 
+        if (fetched.status === "access_restricted") {
+          return Response.json({ok:false,status:fetched.status,error:"Это закрытый профиль."}, {status:403,headers:{"cache-control":"no-store"}});
+        }
         if (fetched.status === "user_not_found") {
           // Negative caching: кешируем "пользователь не найден" в D1 и на Edge
           await db.setCache(username, "web_profile", {
@@ -1601,7 +1607,7 @@ export default {
         if(body.posts?.length>COMMERCE_POLICY.freePosts){
           const q=new URL(request.url).searchParams;
           if(q.get("more")==="1" && Number(q.get("have"))>=COMMERCE_POLICY.freePosts) return storeJson({ok:false,offer:"history"},402)
-          body.posts=body.posts.slice(0,COMMERCE_POLICY.freePosts);body.hasMore=true;body.endReached=false
+          body.posts=body.posts.slice(0,COMMERCE_POLICY.freePosts);body.hasMore=true;body.endReached=false;body.historyAvailable=true
         }
         response=storeJson(body)
       }else response=result

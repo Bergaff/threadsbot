@@ -917,6 +917,21 @@ ${AADS_CSS}
   .status-card-loading {
     border-left: 4px solid #0084ff;
   }
+  .status-card-loading :is(#loadingStatusTitle,#loadingStatusText)::after {
+    content: "...";
+    display: inline-block;
+    font-family: monospace;
+    vertical-align: bottom;
+    animation: loadingDots 1.2s steps(1,end) infinite;
+  }
+  @keyframes loadingDots {
+    0% { clip-path: inset(0 66.667% 0 0); }
+    33% { clip-path: inset(0 33.333% 0 0); }
+    66%,100% { clip-path: inset(0); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .status-card-loading :is(#loadingStatusTitle,#loadingStatusText)::after { animation: none; }
+  }
   .status-card-error {
     border-left: 4px solid #ef4444;
     background: #1c1414;
@@ -1698,7 +1713,7 @@ const I18N = {
     like: "Нравится",
     video: "Видеозапись",
     load_more: "Загрузить еще посты",
-    loading_posts: "Загрузка постов из Threads...",
+    loading_posts: "Загрузка постов из Threads",
     loading_comments: "Загрузка комментариев...",
     no_comments: "Комментариев нет.",
     comments_hidden: "Threads не отдал комментарии к этому посту, хотя счётчик их показывает. Попробуйте обновить через минуту.",
@@ -1781,7 +1796,7 @@ const I18N = {
     like: "Like",
     video: "Video",
     load_more: "Load more posts",
-    loading_posts: "Loading posts from Threads...",
+    loading_posts: "Loading posts from Threads",
     loading_comments: "Loading comments...",
     no_comments: "No comments yet.",
     comments_hidden: "Threads did not return replies for this post, although the counter shows some. Try refreshing in a minute.",
@@ -2709,10 +2724,10 @@ export function renderProfilePage(
           ${t.track_in_bot}
         </a>
         <button class="btn-sharp" id="shareProfileBtn" onclick="shareProfile()">
-          📤 ${t.share_profile}
+          ${t.share_profile}
         </button>
         <a class="btn-sharp btn-share-tg" href="${esc(telegramShareUrl(origin, cleanUser, lang))}" target="_blank" rel="noopener nofollow">
-          ✈️ ${lang === "en" ? "Send in Telegram" : "Отправить в Telegram"}
+          ${lang === "en" ? "Send in Telegram" : "Отправить в Telegram"}
         </a>
       </div>
     </div>
@@ -2728,7 +2743,7 @@ export function renderProfilePage(
         <span class="status-indicator-box"></span>
         <h3 id="loadingStatusTitle">${errorMessage ? (lang === 'en' ? 'Profile Not Found or Error' : 'Профиль не найден или ошибка') : t.loading_posts}</h3>
       </div>
-      <p id="loadingStatusText">${errorMessage ? esc(errorMessage) : (lang === 'en' ? 'Fetching profile, posts and media from Threads servers. This may take a few seconds...' : 'Запрашиваем профиль, посты и медиа с серверов Threads. Это занимает несколько секунд...')}</p>
+      <p id="loadingStatusText">${errorMessage ? esc(errorMessage) : (lang === 'en' ? 'Fetching profile, posts and media from Threads servers. This may take a few seconds' : 'Запрашиваем профиль, посты и медиа с серверов Threads. Это занимает несколько секунд')}</p>
       <div id="loadingStatusAction" style="${errorMessage ? 'margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;' : 'display:none;margin-top:14px;'}">
         <button class="btn-sharp btn-sharp-primary" onclick="retryFetchProfile()" style="display:inline-block;">${lang === 'en' ? 'Try Again' : 'Попробовать снова'}</button>
         <a href="https://t.me/${esc(tgUser)}?start=view_${esc(cleanUser)}" target="_blank" rel="noopener" class="btn-sharp" style="display:inline-block;">${lang === 'en' ? 'Open in Telegram' : 'Открыть в Telegram-боте'}</a>
@@ -2777,6 +2792,7 @@ export function renderProfilePage(
     })();
     var isLoaded = ${hasData ? "true" : "false"};
     var isStale = ${isStale ? "true" : "false"};
+    var historyAvailable = false;
     var loadedPostCount = ${posts.length};
     var currentProfile = ${JSON.stringify(initialData?.profile ? { displayName: initialData.profile.displayName || "", avatar: initialData.profile.avatar || "" } : null).replace(/</g, "\\u003c")};
     var moreBusy = false;
@@ -3310,16 +3326,16 @@ export function renderProfilePage(
     if (!isLoaded || isStale) {
       var stepIdx = 0;
       var stepsRu = [
-        'Запрашиваем профиль, посты и медиа с серверов Threads...',
-        'Подключение к защищенному шлюзу и чтение постов...',
-        'Загрузка медиафайлов и комментариев...',
-        'Формирование ленты постов...'
+        'Запрашиваем профиль, посты и медиа с серверов Threads',
+        'Подключение к защищенному шлюзу и чтение постов',
+        'Загрузка медиафайлов и комментариев',
+        'Формирование ленты постов'
       ];
       var stepsEn = [
-        'Fetching profile, posts and media from Threads servers...',
-        'Connecting to secure gateway and reading posts...',
-        'Loading media and comments...',
-        'Preparing post feed...'
+        'Fetching profile, posts and media from Threads servers',
+        'Connecting to secure gateway and reading posts',
+        'Loading media and comments',
+        'Preparing post feed'
       ];
       var stepInterval = setInterval(function() {
         stepIdx++;
@@ -3380,6 +3396,8 @@ export function renderProfilePage(
             loadedPostCount = (res.posts || []).length;
             var moreSec = document.getElementById('loadMoreSection');
             if (moreSec && loadedPostCount) moreSec.style.display = 'block';
+            historyAvailable = !!res.historyAvailable;
+            if (historyAvailable) setMoreButton('history');
             if (res.endReached === true && res.source !== 'http') { moreExhausted = true; setMoreButton('done'); }
           } else {
             var box = document.getElementById('loadingBox');
@@ -3388,12 +3406,16 @@ export function renderProfilePage(
             var action = document.getElementById('loadingStatusAction');
             if (box) box.className = 'status-card status-card-error';
             if (title) {
-              title.innerText = res.status === 'user_not_found'
+              title.innerText = res.status === 'access_restricted'
+                ? (currentLang === 'en' ? 'Private profile' : 'Закрытый профиль')
+                : res.status === 'user_not_found'
                 ? (currentLang === 'en' ? 'Profile Not Found in Threads' : 'Профиль не найден в Threads')
                 : (currentLang === 'en' ? 'Unable to Load Posts' : 'Не удалось загрузить посты');
             }
             if (txt) {
-              txt.innerText = res.error || (currentLang === 'en' ? 'User does not exist or has set their account to private.' : 'Пользователь не существует или закрыл аккаунт настройками приватности.');
+              txt.innerText = res.status === 'access_restricted'
+                ? (currentLang === 'en' ? 'Only public posts are available.' : 'Можно читать только публичные посты.')
+                : res.error || (currentLang === 'en' ? 'User does not exist or has set their account to private.' : 'Пользователь не существует или закрыл аккаунт настройками приватности.');
             }
             if (action) {
               action.style.display = 'flex';
@@ -3426,8 +3448,8 @@ export function renderProfilePage(
       var txt = document.getElementById('loadingStatusText');
       var action = document.getElementById('loadingStatusAction');
       if (box) box.className = 'status-card status-card-loading';
-      if (title) title.innerText = currentLang === 'en' ? 'Checking Profile...' : 'Загрузка профиля...';
-      if (txt) txt.innerText = currentLang === 'en' ? 'Connecting to Threads and requesting profile afresh...' : 'Запрашиваем профиль с серверов Threads заново...';
+      if (title) title.innerText = currentLang === 'en' ? 'Checking Profile' : 'Загрузка профиля';
+      if (txt) txt.innerText = currentLang === 'en' ? 'Connecting to Threads and requesting profile afresh' : 'Запрашиваем профиль с серверов Threads заново';
       if (action) action.style.display = 'none';
       var refreshUrl = window.location.pathname + '?refresh=1' + (currentLang === 'en' ? '&lang=en' : '');
       window.location.href = refreshUrl;
@@ -3437,7 +3459,10 @@ export function renderProfilePage(
       var btn = document.getElementById('loadMoreBtn');
       var sec = document.getElementById('loadMoreSection');
       if (!btn) return;
-      if (state === 'busy') {
+      if (state === 'history') {
+        btn.disabled = false;
+        btn.innerText = currentLang === 'en' ? 'Read more · View plans' : 'Читать дальше · Тарифы';
+      } else if (state === 'busy') {
         btn.disabled = true;
         btn.innerText = currentLang === 'en' ? 'Loading posts... (up to a minute)' : 'Загружаем посты... (до минуты)';
       } else if (state === 'done') {
@@ -3455,13 +3480,20 @@ export function renderProfilePage(
 
     function loadMorePosts() {
       if (moreBusy || moreExhausted) return;
+      if (historyAvailable && window.shopOpen) { window.shopOpen('history'); return; }
       moreBusy = true;
       setMoreButton('busy');
       fetch('/api/profile/' + encodeURIComponent(currentUsername) + '?more=1&have=' + loadedPostCount)
         .then(function(r) { return r.json(); })
         .then(function(data) {
           moreBusy = false;
-          if(data && data.offer && window.shopOpen){setMoreButton('retry');shopOpen('history');return}
+          if(data && data.offer && window.shopOpen){historyAvailable=true;setMoreButton('history');shopOpen('history');return}
+          if(data && data.status==='access_restricted'){
+            moreExhausted=true;
+            var section=document.getElementById('loadMoreSection');
+            if(section)section.innerText=currentLang==='en'?'This profile is private.':'Это закрытый профиль.';
+            return;
+          }
           if (!data || !data.ok) {
             setMoreButton('retry');
             showToast((data && data.error) || '${t.toast_error}');
@@ -3473,7 +3505,10 @@ export function renderProfilePage(
             renderPostsClient(fresh, data.profile || currentProfile, loadedPostCount);
             loadedPostCount += fresh.length;
           }
-          if (data.hasMore === false) {
+          if (data.historyAvailable && window.shopOpen) {
+            historyAvailable=true;
+            setMoreButton('history');
+          } else if (data.hasMore === false) {
             // Сервер говорит «конец» только когда это подтвердил сам Threads
             moreExhausted = true;
             setMoreButton('done');

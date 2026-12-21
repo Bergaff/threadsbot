@@ -60,6 +60,11 @@ export interface ProfileData {
 }
 
 export interface Comment { author: string; text: string; avatar?: string; top?: number }
+// A public post can quote the notice. Only classify a page without post cards.
+export function privateProfileNotice(body: string, hasPost: boolean): boolean {
+  return !hasPost && /(?:^|\s)(?:this (?:profile|account) is private|это закрытый (?:профиль|аккаунт)|этот (?:профиль|аккаунт) закрыт)[.!]?(?=\s|$)/i.test(body);
+}
+
 export type ThreadsStatus = "ok" | "user_not_found" | "session_expired" | "no_posts" | "post_not_found" | "access_restricted" | "all_dead" | "browser_busy" | "service_error";
 type Account = { name: string; cookies: string; hourly_requests: number; hourly_reset: string };
 export type BrowserPurpose = "profile" | "more" | "bot_posts" | "comments" | "bot_comments" | "diagnostics" | "account_check" | "keepalive" | "tracking";
@@ -904,7 +909,7 @@ async function collectPosts(page: Page, target = 20, expectedUsername?: string, 
  * "inconclusive"    - доказательств нет (таймаут навигации, about:blank, пустой DOM).
  *                     Это НЕ "профиль не найден" - нужно попробовать другой аккаунт.
  */
-export type ProfileVerdict = "ok" | "user_not_found" | "session_expired" | "inconclusive";
+export type ProfileVerdict = "ok" | "access_restricted" | "user_not_found" | "session_expired" | "inconclusive";
 
 const CONTENT_SELECTOR = 'div[data-pressable-container="true"],article,div[role="article"],header,div[role="banner"],main';
 
@@ -987,6 +992,7 @@ async function checkProfile(page: Page, env: Env, username: string, info?: { det
       body,
       title: document.title || "",
       url: location.href,
+      hasPost: q('div[data-pressable-container="true"],article,[role="article"],a[href*="/post/"] time'),
       hasContent: q('div[data-pressable-container="true"],article,div[role="article"],header,div[role="banner"],main'),
       // Признаки АВТОРИЗОВАННОЙ сессии: таких элементов у гостя нет вообще
       authedNav: q(
@@ -1040,6 +1046,8 @@ async function checkProfile(page: Page, env: Env, username: string, info?: { det
     await logSystem(env, "warn", "scraper", `Проверка @${cleanUser}: Threads увёл сессию на ${currentUrl} - вердикт не вынесен`);
     return "inconclusive";
   }
+
+  if (privateProfileNotice(snapshot.body, snapshot.hasPost)) return "access_restricted";
 
   // 9. Контент отрендерился - профиль существует
   if (snapshot.hasContent) {
@@ -1100,6 +1108,7 @@ async function resolveVerdict(
   state: VerdictState
 ): Promise<VerdictOutcome> {
   if (verdict === "ok") return { action: "proceed" };
+  if (verdict === "access_restricted") return {action:"return",status:verdict,account:account.name,error:"Это закрытый профиль."};
 
   if (verdict === "session_expired") {
     await logSystem(env, "warn", "scraper", `Сессия истекла у аккаунта [${account.name}] при запросе @${username}`);
@@ -2173,6 +2182,9 @@ export async function fetchCommentsByCode(env: Env, username: string, code: stri
         return { data:null, status:"access_restricted", account:account.name, error:"Ответы ограничены автором" };
       }
       if (!snap.n) {
+        if (privateProfileNotice(snap.body, false)) {
+          return {data:null,status:"access_restricted",account:account.name,error:"Это закрытый профиль."};
+        }
         if (isUserNotFoundPage(snap.title) || isUserNotFoundPage(snap.body)) {
           return { data: null, status: "post_not_found", account: account.name, error: "Страница поста недоступна (удалён или скрыт)" };
         }
@@ -2208,16 +2220,22 @@ export async function fetchCommentsByCode(env: Env, username: string, code: stri
       if (short()) {
         // Ответы иногда догружаются позже самого поста или по мере прокрутки: ещё прокручиваем и ждём
         phaseStart = Date.now();
-        for (let i = 0; i < (data.length ? 3 : 1); i++) {
+        const beforeCount = data.length;
+        const attempts = data.length ? 3 : 1;
+        for (let i = 0; i < attempts; i++) {
           await beforeCommentDeadline(opened.page.evaluate(() => window.scrollTo(0, document.body.scrollHeight)).catch(() => {}), deadline);
           await beforeCommentDeadline(waitReplies(i ? 2000 : 3000), deadline);
+          // Save visible replies before scrolling back can evict them from the virtual list.
+          const visible = await beforeCommentDeadline(collectRepliesByTimeLinks(opened.page, code).catch(() => [] as Comment[]), deadline);
+          data = mergeCommentSnapshots(data, visible, amount);
+          observed = data;
+          if (data.length >= Math.min(amount, expectedN)) break;
           await beforeCommentDeadline(opened.page.evaluate(() => window.scrollBy(0, -300)).catch(() => {}), deadline);
           await beforeCommentDeadline(waitReplies(1200), deadline);
           if (env.COMMENTS_WAIT_READY === "1" && rc.mainReplyCount !== null && rc.mainReplyCount > 0 && rc.bestReplies.length >= Math.min(rc.mainReplyCount, amount)) break;
         }
         if (phase) phase.retryWaitMs = Date.now() - phaseStart;
         phaseStart = Date.now();
-        const beforeCount = data.length;
         const again = await beforeCommentDeadline(collectCommentsFull(opened.page, rc, amount, code, expectedList), deadline);
         if (phase) phase.recollectMs = Date.now() - phaseStart;
         expectedN = again.expected;
@@ -2225,7 +2243,7 @@ export async function fetchCommentsByCode(env: Env, username: string, code: stri
         data = mergeCommentSnapshots(data, again.data, amount);
         observed = data;
         if (phase) phase.added = Math.max(0, data.length - beforeCount);
-        diag = (again.diag || diag) + `; после объединения двух снимков ${data.length}`;
+        diag = (again.diag || diag) + `; после объединения снимков ${data.length}`;
         pageText = again.pageText || pageText;
       }
       let updated: string | null = null;

@@ -187,3 +187,19 @@ describe("zuck consent-panel regression", () => {
     }
   });
 });
+
+it("offers history only after delivering all 30 free posts and confirming a 31st", async () => {
+  const posts = Array.from({length:31}, (_,i)=>({id:"CODE_"+i,author:"mosseri",text:"Post "+i}));
+  const {env}=makeEnv({"mosseri|web_profile":{ageMs:1000,data:{profile:{username:"mosseri"},posts}}});
+  Object.assign(env,{STORE_ENABLED:"1",STORE_LIMITS:"1",STORE_PRODUCTS:"history",SITE_AUTH_SECRET:"test",STORE_STARS:'{"history":29}'});
+  const more=async (have:number)=>get("/api/profile/mosseri?more=1&have="+have,{},env);
+  const first=JSON.parse((await more(22)).html);
+  expect(first.posts).toHaveLength(30);
+  expect(first.historyAvailable).toBe(true);
+  expect(first.offer).toBeUndefined();
+  const paid=await more(30);
+  expect(paid.res.status).toBe(402);
+  expect(JSON.parse(paid.html)).toEqual({ok:false,offer:"history"});
+  posts.pop();
+  expect(JSON.parse((await more(22)).html).historyAvailable).toBeUndefined();
+});

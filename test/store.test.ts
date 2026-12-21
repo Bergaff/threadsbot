@@ -92,3 +92,23 @@ describe("opt-in storefront", () => {
     ).toContain("Store D1 passed");
   }, 50000);
 });
+
+import { profileFetchTarget } from "../src/commerceCatalog";
+import { privateProfileNotice } from "../src/threads";
+
+describe("profile pagination and access", () => {
+  it("can reach the first paid post from the reported @mosseri cache sizes", () => {
+    for (const n of [15, 21, 22, 30]) {
+      expect(profileFetchTarget(n, n, true, 20, 100)).toBe(31);
+    }
+    expect(profileFetchTarget(22, 22, false, 20, 100)).toBe(42);
+    expect(profileFetchTarget(90, 90, false, 20, 100)).toBe(100);
+  });
+  it("recognizes private pages without mistaking quoted notices for restrictions", () => {
+    const body = "23 followers Follow Message This profile is private. © 2026 Threads";
+    expect(privateProfileNotice(body, false)).toBe(true);
+    expect(privateProfileNotice("Этот профиль закрыт.", false)).toBe(true);
+    expect(privateProfileNotice(body, true)).toBe(false);
+    expect(privateProfileNotice("This profile is privateer", false)).toBe(false);
+  });
+});
