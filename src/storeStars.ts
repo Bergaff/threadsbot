@@ -134,8 +134,8 @@ export async function starUpdate(
     await tg.sendMessage(
       uid,
       JSON.parse(row.terms_json).lang === "ru"
-        ? "Оплата принята. Вернитесь на сайт в том же браузере и нажмите «Проверить оплату». Помощь /paysupport"
-        : "Payment received. Return to the same browser and tap Check payment. Help /paysupport",
+        ? "Оплата принята. Проверить тариф в боте можно через /status. Вернитесь на сайт в том же браузере и нажмите «Проверить оплату». Помощь /paysupport"
+        : "Payment received. Check your plan with /status. Return to the same browser and tap Check payment. Help /paysupport",
     );
   return true;
 }

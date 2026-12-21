@@ -1,6 +1,6 @@
 import {starUpdate} from "./storeStars";
 import {account, storeApi, rights, limitedComments, offers, json as storeJson} from "./store";
-import { adFree } from "./storeReading";
+import { adFree, readExtras } from "./storeReading";
 import { COMMERCE_POLICY, profileFetchTarget } from "./commerceCatalog";
 import {runStore, cleanStore} from "./storeWatch";
 import {isolateStoreRequest} from "./cache";
@@ -1611,15 +1611,37 @@ export default {
       const name=decodeURIComponent(path.slice("/api/profile/".length)).replace(/^@/,"").toLowerCase()
       const owner=await account(request,env.DB)
       const allowed=await legacy()||(await rights(env.DB,owner,name)).history
-      const depth=allowed?MORE_POSTS_MAX:COMMERCE_POLICY.freePosts
+      const q=new URL(request.url).searchParams;
+      const more=q.get("more")==="1";
+      const have=more?Math.max(0,Math.min(MORE_POSTS_MAX,parseInt(q.get("have")||"0",10)||0)):0;
+      const base=COMMERCE_POLICY.freePosts;
+      // Only an explicit click after the free preview can spend a balance.
+      const spend=!allowed && owner && have>=base;
+      const depth=spend?Math.min(MORE_POSTS_MAX,have+COMMERCE_POLICY.bonusPosts):base;
       if(!allowed)limitedProfiles.set(request,depth);
       const result=await load()
       if(!allowed && result.ok){
         const body=await result.json<any>()
-        if(body.posts?.length>depth && depth<MORE_POSTS_MAX){
-          const q=new URL(request.url).searchParams;
-          if(q.get("more")==="1" && Number(q.get("have"))>=depth) return storeJson({ok:false,offer:"history"},402)
-          body.posts=body.posts.slice(0,depth);body.hasMore=true;body.endReached=false;body.historyAvailable=true
+        if(body.ok && Array.isArray(body.posts)){
+          const posts=body.posts;
+          if(spend){
+            const {count,reading}=await readExtras(env.DB,owner,name,posts.slice(have,depth));
+            // Never return unseen, unmetered posts if the client spoofs its offset.
+            body.offset=have;
+            body.posts=posts.slice(have,have+count);
+            body.reading=reading;
+            const hidden=posts.length>have+count;
+            if(hidden){body.hasMore=true;body.endReached=false}
+            if(hidden && count<Math.min(depth,posts.length)-have){
+              if(!count)return storeJson({ok:false,offer:"history",reading},402)
+              body.historyAvailable=true;
+            }
+            if(have+count>=MORE_POSTS_MAX)body.hasMore=false;
+          }else if(posts.length>base){
+            body.posts=posts.slice(0,base);body.hasMore=true;body.endReached=false;
+            if(more && !owner && have>=base)return storeJson({ok:false,error:"session_required"},401);
+          }
+          if(!spend && owner && posts.length>=base)body.reading=(await readExtras(env.DB,owner)).reading;
         }
         response=storeJson(body)
       }else response=result

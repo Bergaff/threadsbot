@@ -1,5 +1,5 @@
 /** Экспериментальный каталог изолирован от старых PLANS. Доступность проверяет store.offers. */
-export const COMMERCE_POLICY_VERSION = "2026-12-21-v6" as const;
+export const COMMERCE_POLICY_VERSION = "2026-12-21-v7" as const;
 export type CommerceProduct = "history" | "day" | "export" | "watch" | "premium";
 export type OfferChannel = "web" | "telegram";
 export interface CommerceTerms {
@@ -7,6 +7,7 @@ export interface CommerceTerms {
   readonly amountMinor: number;
   readonly currency: "RUB" | "EUR";
   readonly durationSeconds: number;
+  readonly extraPosts?: number;
   readonly maxPosts: number;
   readonly authorBound: boolean;
   readonly exportCount: number;
@@ -18,6 +19,8 @@ const DAY = 86_400;
 export const COMMERCE_POLICY = Object.freeze({
   version: COMMERCE_POLICY_VERSION,
   freePosts: 30,
+  bonusPosts: 15,
+  bonusSeconds: 3*DAY,
   freeCommentBranches: 5,
   commentWindowSeconds: DAY,
   watchPollSeconds: 6 * 3600,
@@ -34,7 +37,7 @@ export function profileFetchTarget(have: number, cached: number, limited: boolea
   return Math.min(limited ? Math.min(max,depth+1) : max, Math.max(have, cached) + step);
 }
 export const COMMERCE_CATALOG: Readonly<Record<CommerceProduct, Readonly<CommerceTerms>>> = Object.freeze({
-  history: Object.freeze({product:"history",amountMinor:2900,currency:"RUB",durationSeconds:DAY,maxPosts:100,authorBound:true,exportCount:0,watchSlots:0,commentsUnlimited:false,autoRenew:false}),
+  history: Object.freeze({product:"history",amountMinor:2900,currency:"RUB",durationSeconds:3*DAY,maxPosts:100,extraPosts:150,authorBound:false,exportCount:0,watchSlots:0,commentsUnlimited:false,autoRenew:false}),
   day: Object.freeze({product:"day",amountMinor:4900,currency:"RUB",durationSeconds:DAY,maxPosts:100,authorBound:false,exportCount:0,watchSlots:0,commentsUnlimited:true,autoRenew:false}),
   export: Object.freeze({product:"export",amountMinor:5900,currency:"RUB",durationSeconds:DAY,maxPosts:100,authorBound:true,exportCount:1,watchSlots:0,commentsUnlimited:false,autoRenew:false}),
   watch: Object.freeze({product:"watch",amountMinor:9900,currency:"RUB",durationSeconds:30*DAY,maxPosts:0,authorBound:true,exportCount:0,watchSlots:0,commentsUnlimited:false,autoRenew:false}),

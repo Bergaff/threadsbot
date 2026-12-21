@@ -90,7 +90,7 @@ describe("site: no prices, ad placeholder, voluntary donations", () => {
     expect(html).not.toMatch(/VPN и приватный доступ|Отключить рекламу/);
     expect(html).toContain('href="/donate?lang=ru"');
     // FAQ честно говорит, что сайт бесплатный
-    expect(html).toContain("Сайт полностью бесплатный");
+    expect(html).toContain("Первые 30 постов каждого автора бесплатны");
   });
 
   it("profile/post pages show the placeholder and no premium promo", async () => {
@@ -192,13 +192,12 @@ describe("bot payments", () => {
     expect(inv.body.prices[0].amount).toBe(175);
   });
 
-  it("deep link buy_year_crypto creates a 9.99 USDT invoice", async () => {
+  it("legacy subscription links now offer Stars", async () => {
     const calls = tgMock();
     const { env } = makeEnv();
     await new Bot(env).update({ update_id: 1, message: { message_id: 1, chat: { id: 42 }, from, text: "/start buy_year_crypto" } } as any);
-    const inv = calls.find((c) => c.method === "createInvoice")!;
-    expect(inv.body.amount).toBe("9.99");
-    expect(inv.body.payload).toBe("42:365");
+    expect(calls.some(c=>c.method==="createInvoice")).toBe(false);
+    expect(calls.find(c=>c.method==="sendInvoice")?.body.payload).toBe("sub_42_365");
   });
 
   it("a paid crypto invoice activates only once and only for its owner", async () => {

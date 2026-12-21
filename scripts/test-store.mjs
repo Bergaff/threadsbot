@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 const source = `
 import {settle,activate,rights,limitedComments,storeApi,account,snapshot} from './src/store'
 import {createCommerceSession,recoverCommerceSession,commerceSessionCookie} from './src/commerceSession'
-import {adFree} from './src/storeReading'
+import {adFree,readExtras,telegramPlan} from './src/storeReading'
 import {commerceTermsSnapshot} from './src/commerceCatalog'
 import {watchBot,runStore} from './src/storeWatch'
 import {starUpdate} from './src/storeStars'
@@ -13,6 +13,8 @@ import {storeAdmin} from './src/storeAdmin'
 export default {async fetch(request,env){
 const check=(v,name)=>{if(!v)throw Error(name)}
 const db=env.DB,s=(q,...a)=>db.prepare(q).bind(...a)
+await db.prepare("DROP TABLE IF EXISTS store_packs").run()
+await db.prepare("CREATE TABLE subscriptions(user_id INTEGER PRIMARY KEY,expires_at TEXT)").run()
 const {ownerId:user,sessionToken}=await createCommerceSession(db,Date.now())
 const cookie=commerceSessionCookie(sessionToken).split(';')[0]
 const req=(code)=>new Request('https://x.test/api/comments/a/1?code='+code,{headers:{cookie}})
@@ -36,7 +38,20 @@ for(const p of ['history','day','export','watch','premium']){
  if(p==='watch'||p==='export')await activate(db,id,posts)
  check((await s("SELECT status FROM commerce_orders WHERE id=?",id).first()).status==='fulfilled','fulfill '+p)
  if(p==='history'){
- check((await rights(db,user,'author')).history,'history')
+ check(!t.authorBound&&t.durationSeconds===259200&&t.extraPosts===150,'Mini terms')
+ check((await telegramPlan(db,123)).product==='history','linked Mini')
+ const sample=(prefix,n)=>Array.from({length:n},(_,i)=>({id:prefix+'post'+i}))
+ const time=Date.now()
+ const read=(a,n)=>readExtras(db,user,a,sample(a,n),time)
+ await Promise.all([read('abc',10),read('def',10)])
+ check((await read('abc',10)).reading.paid===145,'two tabs and reread')
+ check((await read('ghi',70)).reading.paid===75,'shared')
+ check((await read('jkl',70)).reading.paid===5,'another author')
+ check((await read('mno',10)).count===5,'partial')
+ check((await read('mno',10)).count===5,'repeat without spending')
+ check((await read('pqr',2)).count===0,'empty')
+ check((await readExtras(db,user,'pqr',sample('pqr',2),time+259200000)).reading.free===13,'72h reset')
+ check(!(await rights(db,user,'author')).history,'not unlimited')
  check(!(await rights(db,user,'other')).history,'author scope')
  }
  if(p==='day'){
@@ -79,7 +94,7 @@ check((await api('resume','watch','author')).ok,'resume')
 const config={...env,STORE_ENABLED:'1',STORE_PRODUCTS:'day',ROLLYPAY_API_KEY:'fake',ROLLYPAY_SIGNING_SECRET:'fake',SITE_AUTH_SECRET:'fake'}
 const salesPage=async()=>await (await storeAdmin(new Request('https://x.test/admin/store'),config)).text()
 const before=await salesPage()
-check(before.includes('Все 40 объектов найдены')&&before.includes('Обновить D1 и включить EUR')&&!before.includes('€1.29'),'RUB dashboard before upgrade')
+check(before.includes('Все 40 объектов найдены')&&before.includes('Обновить D1 до 0008')&&!before.includes('€1.29'),'RUB dashboard before upgrade')
 const requestShop=(token,action,params={})=>storeApi(new Request('https://x.test/store/api',{method:'POST',headers:{cookie:commerceSessionCookie(token).split(';')[0],origin:'https://x.test','Content-Type':'application/json'},body:JSON.stringify({action,lang:'en',...params})}),config)
 check(!(await (await requestShop(sessionToken,'status')).json()).web.length,'no English RUB fallback')
 const renew=async()=> (await (await requestShop(sessionToken,'renew_recovery')).json()).recovery
@@ -89,7 +104,7 @@ const upgrade=()=>storeAdmin(new Request('https://x.test/admin/store',{method:'P
 check((await upgrade()).status===303,'upgrade')
 check((await upgrade()).status===303,'repeat upgrade')
 const after=await salesPage()
-check(after.includes('€1.29')&&!after.includes('Обновить D1 и включить EUR'),'EUR dashboard after upgrade')
+check(after.includes('только Telegram Stars')&&!after.includes('Обновить D1 до 0008'),'EUR dashboard after upgrade')
 check(!(await s('PRAGMA foreign_key_check').all()).results.length,'references intact')
 check((await s('SELECT COUNT(*) AS n FROM commerce_orders').first()).n===6,'orders retained')
 check((await s('SELECT COUNT(*) AS n FROM commerce_payment_charges').first()).n===6,'charges retained')
@@ -100,20 +115,18 @@ const buy=async(currency,amountMinor,eurCents,checkout='hosted')=>storeApi(new R
 check((await buy('RUB','4900')).status===409,'old quote blocked')
 check((await buy('EUR','100')).status===409,'incorrect quote blocked')
 const quote=await (await requestShop(en.sessionToken,'status')).json()
-check(quote.rubQuotes.day===12900,'converted quote')
-check((await buy('EUR','129')).status===409,'old EUR page')
-check((await buy('RUB','12900')).status===409,'missing EUR quote')
-check((await buy('RUB','12899','129')).status===409,'changed rate')
-check((await buy('RUB','12900','129','')).status===409,'stale intl_card page blocked')
-const checkout=await buy('RUB','12900','129')
+check(!quote.web.length&&!quote.rubQuotes,'Stars only')
+check((await buy('RUB','12900','129')).status===409,'no English card')
+const rub=()=>requestShop(en.sessionToken,'buy',{lang:'ru',product:'day',method:'web',currency:'RUB',amountMinor:'4900'})
+const checkout=await rub()
 check(checkout.ok,'EUR checkout '+await checkout.text())
 const euro=await s("SELECT * FROM commerce_orders WHERE owner_id=?",en.ownerId).first()
-check(euro.currency==='RUB'&&euro.amount_minor===12900&&JSON.parse(euro.terms_json).eurCents===129&&JSON.parse(euro.terms_json).method==='hosted','order snapshot')
-const resume=token=>requestShop(token,'checkout',{order:euro.id})
+check(euro.currency==='RUB'&&euro.amount_minor===4900&&!JSON.parse(euro.terms_json).eurCents,'order snapshot')
+const resume=token=>requestShop(token,'checkout',{order:euro.id,lang:'ru'})
 check((await (await resume(en.sessionToken)).json()).url==='https://pay.test/checkout','resume same checkout')
 check(!(await resume(sessionToken)).ok,'foreign checkout')
-check((await buy('RUB','12900','129')).status===409,'no duplicate')
-const evt={order_id:euro.id,payment_id:'pay-eur',status:'paid',currency:'RUB',amount:'129.00'}
+check((await rub()).status===409,'no duplicate')
+const evt={order_id:euro.id,payment_id:'pay-eur',status:'paid',currency:'RUB',amount:'49.00'}
 check(!(await settle(config,{...evt,currency:'EUR'},false)).ok,'currency mismatch')
 check(!(await settle(config,{...evt,amount:'1.00'},false)).ok,'price mismatch')
 check(!(await rights(db,en.ownerId,'a')).all,'invalid payments rejected')
@@ -122,21 +135,16 @@ await settle(config,evt,false)
 check(!(await resume(en.sessionToken)).ok,'paid order closed')
 check((await rights(db,en.ownerId,'a')).all,'access in EUR')
 check(!await adFree(db,en.ownerId),'day pass is not Premium')
-check((await s("SELECT count(*) n FROM commerce_payment_charges WHERE currency='RUB' AND amount_minor=12900").first()).n===1,'one charge')
+check((await s("SELECT count(*) n FROM commerce_payment_charges WHERE currency='RUB' AND order_id=?",euro.id).first()).n===1,'one charge')
 await settle(config,{...evt,status:'refunded'},false)
 await settle(config,evt,false)
 check(!(await rights(db,en.ownerId,'a')).all,'EUR refund replay')
-const problem=await buy('RUB','12900','129')
+const problem=await rub()
 check(problem.status===502&&(await problem.json()).error==='payment_failed','friendly error')
-const retry=await buy('RUB','12900','129')
-check(retry.status===429&&(await retry.json()).retryAfter>0,'EUR cooldown')
-check((await s("SELECT count(*) n FROM commerce_orders WHERE owner_id=? AND currency='RUB' AND status='failed'",en.ownerId).first()).n===1,'no duplicate failed order')
-const ruCheckout=await requestShop(en.sessionToken,'buy',{lang:'ru',product:'day',method:'web',currency:'RUB',amountMinor:'4900'})
-check(ruCheckout.ok,'Russian checkout unaffected by failed English checkout')
 const diagnostic=await salesPage()
 check(diagnostic.includes('HTTP 400')&&diagnostic.includes('проверьте валюту')&&!diagnostic.includes('private_data'),'private diagnostic')
 // Full Stars path from a fresh browser session, using only mocked Telegram transport.
-const starEnv={...config,TELEGRAM_TOKEN:"test",WEBHOOK_SECRET:"test"}
+const starEnv={...config,STORE_PRODUCTS:"day,history",TELEGRAM_TOKEN:"test",WEBHOOK_SECRET:"test"}
 const starSession=await createCommerceSession(db,Date.now())
 const site=async (action,extra={})=>storeApi(new Request('https://x.test/store/api',{method:'POST',headers:{cookie:commerceSessionCookie(starSession.sessionToken).split(';')[0],origin:'https://x.test','Content-Type':'application/json'},body:JSON.stringify({action,lang:'en',product:'day',method:'stars',amountMinor:'30',currency:'XTR',...extra})}),starEnv)
 await db.prepare("DROP TABLE IF EXISTS store_funnel").run()
@@ -144,7 +152,7 @@ for(let i=0;i<2;i++)check((await site('metric',{event:'click'})).ok,'click')
 check(!(await site('metric',{event:'paid'})).ok,'no client payment event')
 check((await s("SELECT n FROM store_funnel WHERE step='click' AND owner_id=?",starSession.ownerId).first()).n===2,'click count')
 const prices=await (await site('status')).json()
-check(prices.webCurrency==='EUR'&&prices.stars.day===30&&prices.web.includes('day'),'both methods')
+check(prices.webCurrency==='XTR'&&prices.stars.day===30&&!prices.web.length,'Stars only')
 check(!(await site('buy')).ok,'unlinked purchase blocked')
 const {startParameter}=await (await site('link',{author:'author'})).json()
 const msg={from:{id:789},chat:{id:789}}
@@ -168,10 +176,32 @@ const paidUpdate={message:{...msg,successful_payment:payment}}
 await starUpdate(starEnv,paidUpdate,bot)
 await starUpdate(starEnv,paidUpdate,bot)
 check((await rights(db,starSession.ownerId,'a')).all,'active stars purchase')
+check((await telegramPlan(db,789)).product==='day','bot sees day pass')
+check(!await telegramPlan(db,987),'wrong user')
 check((await salesPage()).includes('Конверсия %</th></tr><tr><td>day</td><td>XTR</td><td>en</td><td>1</td><td>1</td><td>100</td>'),'deduplicated conversion')
 await starUpdate(starEnv,{message:{...msg,refunded_payment:payment}},bot)
 await starUpdate(starEnv,paidUpdate,bot)
 check(!(await rights(db,starSession.ownerId,'a')).all,'refunded stars purchase remains revoked')
+check(!await telegramPlan(db,789),'bot refund')
+const mini=await (await site('buy',{product:'history',amountMinor:'20',author:'alice'})).json()
+check(mini.sent,'new Mini Stars invoice')
+const miniPayment={...payment,invoice_payload:mini.order,total_amount:20,telegram_payment_charge_id:'mini-stars'}
+await starUpdate(starEnv,{message:{...msg,successful_payment:miniPayment}},bot)
+const linkedPlan=await telegramPlan(db,789)
+check(linkedPlan.product==='history'&&Date.parse(linkedPlan.expires_at)>Date.now()+259190000,'Mini active in bot for 72 hours')
+const sharedPosts=Array.from({length:20},(_,i)=>({id:'testpost'+i}))
+await readExtras(db,linkedPlan.owner_id,'bob',sharedPosts)
+const status=await (await site('status')).json()
+check(status.reading.paid===145&&status.reading.free===0,'same balance on site')
+check(!(await site('buy',{product:'history',amountMinor:'20'})).ok,'duplicate Mini blocked')
+await starUpdate(starEnv,{message:{...msg,refunded_payment:miniPayment}},bot)
+check(!await telegramPlan(db,789)&&(await readExtras(db,linkedPlan.owner_id)).reading.paid===0,'Mini refund')
+
+await s("INSERT INTO subscriptions VALUES(?,?)",789,new Date(Date.now()+60000).toISOString()).run()
+check((await rights(db,starSession.ownerId,'a')).all&&await adFree(db,starSession.ownerId),'linked bot access on site')
+check((await (await site('status')).json()).botSubscription,'linked account')
+await s("DELETE FROM subscriptions WHERE user_id=789").run()
+check(!(await rights(db,starSession.ownerId,'a')).all,'bot expiration')
 return Response.json({ok:true})
 }}
 `;
@@ -214,27 +244,22 @@ const mf = new Miniflare(
       if (request.method==="GET") {
         assert.match(request.url,/payments[/]pay-eur$/);
         assert.equal(request.headers.get("X-API-Key"),"fake");
-        return Response.json({payment_id:"pay-eur",order_id:checkoutId,amount:"129.00",payment_currency:"RUB",status:"created",pay_url:"https://pay.test/checkout"});
+        return Response.json({payment_id:"pay-eur",order_id:checkoutId,amount:"49.00",payment_currency:"RUB",status:"created",pay_url:"https://pay.test/checkout"});
       }
       const body = await request.json();
       if (request.url==="https://api.telegram.org/bottest/sendInvoice") {
         assert.equal(body.chat_id,789);
         assert.equal(body.currency,"XTR");
-        assert.equal(body.prices[0].amount,30);
+        assert.ok([20,30].includes(body.prices[0].amount));
         assert.match(body.payload,/^xshop_/);
         return Response.json({ok:true,result:{message_id:123}});
       }
-      if(body.amount==='49.00'){
-        assert.equal(body.payment_currency,'RUB');
-        assert.equal(body.payment_method,undefined);
-        return Response.json({payment_id:'pay-ru',pay_url:'https://pay.test/ru'});
-      }
       if(checkoutId)return Response.json({error:"currency intl_card private_data"},{status:400});
       checkoutId=body.order_id;
-      assert.equal(body.amount,"129.00");
+      assert.equal(body.amount,"49.00");
       assert.equal(body.payment_currency,"RUB");
       assert.equal(Object.hasOwn(body,"payment_method"),false);
-      assert.equal(new URL(body.success_redirect_url).searchParams.get("lang"),"en");
+      assert.equal(new URL(body.success_redirect_url).searchParams.get("lang"),"ru");
       return Response.json({payment_id:"pay-eur",pay_url:"https://pay.test/checkout"});
     },
     bindings: { ROLLYPAY_TERMINAL_ID: "terminal" },

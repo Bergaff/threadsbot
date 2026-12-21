@@ -1765,7 +1765,7 @@ const I18N = {
     faq_q4: "Как работает официальный Telegram-бот?",
     faq_a4: "Наш Telegram-бот @threadsreaderbot позволяет читать треды прямо в мессенджере. Вы можете отправить боту никнейм автора (например, @zuck) и получать свежие посты. Кроме того, в боте доступна функция анонимного мониторинга: бот уведомит вас о публикации новых тредов интересующих вас авторов.",
     faq_q5: "Сервис платный? Как поддержать проект?",
-    faq_a5: "Сайт полностью бесплатный, регистрация не нужна. Если хотите поддержать развитие и оплату серверов, это можно сделать добровольным пожертвованием на странице «Поддержать проект». Пожертвование ничего не открывает: все возможности сайта доступны всем.",
+    faq_a5: "Первые 30 постов каждого автора бесплатны. Ещё 15 постов доступны на все профили каждые 72 часа. Для продолжения есть платные тарифы.",
     tos: "Пользовательское соглашение",
     privacy: "Политика конфиденциальности",
     footer_text: "Threads Viewer. Независимый сервис. Не аффилирован с Meta Platforms Inc.",
@@ -1850,7 +1850,7 @@ const I18N = {
     faq_q4: "How does the Telegram bot work?",
     faq_a4: "Our Telegram bot @threadsreaderbot allows you to read Threads directly inside Telegram. Send any username (e.g., @zuck) to get posts. You can also enable anonymous creator monitoring to receive instant push alerts when new posts are published.",
     faq_q5: "Is the service paid? How can I support it?",
-    faq_a5: "The website is completely free and needs no sign-up. If you want to support development and server costs, you can make a voluntary donation on the Support the project page. A donation unlocks nothing: every feature of the site is available to everyone.",
+    faq_a5: "The first 30 posts per profile are free, plus 15 more across profiles every 72 hours. Paid plans are optional.",
     tos: "Terms & Tariffs",
     privacy: "Privacy Policy",
     footer_text: "Threads Viewer. Independent service. Not affiliated with Meta Platforms Inc.",
@@ -2765,6 +2765,7 @@ export function renderProfilePage(
     </div>
 
     <div id="loadMoreSection" style="text-align: center; margin: 20px 0;${posts.length > 0 ? "" : " display:none;"}">
+      <div id="readingBalance" aria-live="polite" style="margin-bottom:10px;font-size:14px">${env.STORE_ENABLED==="1"&&env.STORE_LIMITS==="1"?(lang==="en"?"30 free posts per profile · 15 extra across profiles every 72h":"30 бесплатных постов на профиль · ещё 15 на все профили каждые 72 ч"):""}</div>
       <button id="loadMoreBtn" class="btn-sharp" style="width: 100%; max-width: 260px; justify-content: center;" onclick="loadMorePosts()">
         ${t.load_more}
       </button>
@@ -3415,6 +3416,7 @@ export function renderProfilePage(
             loadedPostCount = (res.posts || []).length;
             var moreSec = document.getElementById('loadMoreSection');
             if (moreSec && loadedPostCount) moreSec.style.display = 'block';
+            showReading(res.reading);
             historyAvailable = !!res.historyAvailable;
             if (historyAvailable) setMoreButton('history');
             if (res.endReached === true && res.source !== 'http') { moreExhausted = true; setMoreButton('done'); }
@@ -3488,7 +3490,7 @@ export function renderProfilePage(
         btn.innerText = currentLang === 'en' ? 'Loading posts... (up to a minute)' : 'Загружаем посты... (до минуты)';
       } else if (state === 'done') {
         btn.disabled = true;
-        btn.innerText = currentLang === 'en' ? 'No more posts from this author' : 'Больше постов у автора нет';
+        btn.innerText = currentLang === 'en' ? 'No more available posts' : 'Больше доступных постов нет';
         if (sec) sec.style.opacity = '0.6';
       } else if (state === 'retry') {
         btn.disabled = false;
@@ -3499,15 +3501,50 @@ export function renderProfilePage(
       }
     }
 
+    var readingTimer,readingReset;
+    function showReading(r) {
+      var el=document.getElementById('readingBalance');
+      if(!el||!r)return;
+      clearInterval(readingTimer);
+      var en=currentLang==='en';
+      readingReset=r.reset;
+      function tick(){
+        var now=Date.now(),left=Math.max(0,Math.ceil((r.reset-now)/60000));
+        var balance=r.reset&&!left?15:r.free;
+        var text=(en?'Free extra posts left: ':'Бесплатных дополнительных постов осталось: ')+balance;
+        if(left)text+=(en?' · resets in ':' · обновление через ')+Math.floor(left/60)+(en?'h ':' ч ')+left%60+(en?'m':' мин');
+        if(r.expires>now)text+=(en?' · Mini: ':' · Мини: ')+r.paid+(en?' until ':' до ')+new Date(r.expires).toLocaleString(currentLang);
+        if(r.reset&&!left&&historyAvailable){historyAvailable=false;setMoreButton('idle')}
+        if(!left&&!(r.expires>now))clearInterval(readingTimer);
+        if(balance||r.paid&&r.expires>now)text+=en?' · Load up to 15 at a time':' · За одно нажатие до 15 постов';
+        el.textContent=text;
+        if(!balance&&!(r.paid&&r.expires>now)&&window.shopOpen){
+          var offer=document.createElement('button');
+          offer.className='btn-sharp';
+          offer.style.margin='8px auto';
+          offer.textContent=en?'Mini · 150 extra posts · 72h':'Мини · ещё 150 постов на 72 часа';
+          offer.onclick=function(){window.shopOpen('history')};
+          el.appendChild(document.createElement('br'));el.appendChild(offer);
+        }
+      }
+      readingTimer=setInterval(tick,30000);tick();
+    }
     function loadMorePosts() {
       if (moreBusy || moreExhausted) return;
+      if(readingReset && readingReset<=Date.now())historyAvailable=false;
       if (historyAvailable && window.shopOpen) { window.shopOpen('history'); return; }
       moreBusy = true;
       setMoreButton('busy');
-      fetch('/api/profile/' + encodeURIComponent(currentUsername) + '?more=1&have=' + loadedPostCount)
+      (window.shopInit && ${env.STORE_LIMITS==="1"} && loadedPostCount>=30 ? window.shopInit() : Promise.resolve())
+        .then(function(){return fetch('/api/profile/' + encodeURIComponent(currentUsername) + '?more=1&have=' + loadedPostCount)})
         .then(function(r) { return r.json(); })
         .then(function(data) {
           moreBusy = false;
+          if(data && data.reading)showReading(data.reading);
+          else if(data && data.ok && loadedPostCount>=30){
+            var balanceBox=document.getElementById('readingBalance');
+            if(balanceBox)balanceBox.textContent='';
+          }
           if(data && data.offer && window.shopOpen){historyAvailable=true;setMoreButton('history');shopOpen('history');return}
           if(data && data.status==='access_restricted'){
             moreExhausted=true;
@@ -3521,7 +3558,7 @@ export function renderProfilePage(
             return;
           }
           var all = Array.isArray(data.posts) ? data.posts : [];
-          var fresh = all.slice(loadedPostCount);
+          var fresh = data.offset===loadedPostCount ? all : all.slice(loadedPostCount);
           if (fresh.length) {
             renderPostsClient(fresh, data.profile || currentProfile, loadedPostCount);
             loadedPostCount += fresh.length;
@@ -3592,14 +3629,14 @@ export function renderTermsPage(lang: Lang = "ru", origin = "https://threadsview
     <p>The Service is not affiliated with, endorsed by, or sponsored by Meta Platforms Inc., Instagram, or Threads. All trademarks, brand logos, product names, and company emblems mentioned on this website belong to their respective copyright holders.</p>
 
     <h2>3. Website Usage Limits and Fair Use</h2>
-    <p>- Reading public posts, profiles, photos, and comments directly on the website is completely free and unlimited for normal visitors.</p>
+    <p>Free access includes the latest 30 posts per profile, 15 additional posts across profiles per 72 hours from first use and 5 comment threads per day (reset at midnight UTC+3).</p>
     <p>- To safeguard server capacity and maintain fast response times, an automated rate limit applies to automated scraper tools (maximum 20 new uncached profile lookups per 5 minutes per IP address).</p>
     <p>- Previously requested profiles are stored in Cloudflare Edge distributed cache and served with zero delay without consuming scraper resources.</p>
 
-    <h2>4. Free Website, Voluntary Donations and Telegram Bot Subscription</h2>
-    <p><b>Website.</b> The Threads Viewer website is free of charge and requires no registration. No third-party advertising is placed on the website; the ad space shows only our own notice about advertising inquiries.</p>
+    <h2>4. Website Plans, Voluntary Donations and Telegram Bot Subscription</h2>
+    <p><b>Website.</b> Mini includes 150 extra posts across profiles for 72 hours from payment. Loading a batch uses free extras first. Rereads within the period are free. Unused posts expire. All plans are limited to 100 available posts per profile. No automatic renewal.</p>
     <p><b>Voluntary donations.</b> Users may support the project with a voluntary donation on the <a href="/donate?lang=en">Support the project</a> page. A donation is not a payment for services, does not unlock any features and creates no obligations for the Service. Donations can be made by bank card or the Russian Faster Payments System (SBP) through the payment service RollyPay, or with Telegram Stars or cryptocurrency (USDT via @CryptoBot) through our Telegram bot. Card details are entered on the payment service page and are never received or stored by the Service. If you donated by mistake, contact support and we will review a refund.</p>
-    <p><b>Telegram bot subscription.</b> In the official Telegram bot <a href="https://t.me/threadsreaderbot" target="_blank" rel="noopener">@threadsreaderbot</a> a paid subscription is available: anonymous tracking of up to 5 Threads creators with delivery of new posts to Telegram and unlimited requests in the bot. Plans: 3 days - 25 Telegram Stars / 0.49 USDT; 30 days - 75 Stars / 1.49 USDT; 90 days - 175 Stars / 3.49 USDT; 365 days - 500 Stars / 9.99 USDT. Every plan is a one-time payment without automatic renewal; buying a plan while a subscription is active extends it. The subscription is activated automatically right after payment.</p>
+    <p><b>Telegram bot subscription.</b> In the official Telegram bot <a href="https://t.me/threadsreaderbot" target="_blank" rel="noopener">@threadsreaderbot</a> a paid subscription is available: anonymous tracking of up to 5 Threads creators with delivery of new posts to Telegram and unlimited requests in the bot. Plans: 3 days - 25 Telegram Stars; 30 days - 75 Stars; 90 days - 175 Stars; 365 days - 500 Stars. Every plan is a one-time payment without automatic renewal; buying a plan while a subscription is active extends it. The subscription is activated automatically right after payment.</p>
 
     <h2>5. Order Fulfillment & Delivery Policy</h2>
     <p>All services provided by the Service are entirely digital. Service activation (digital delivery) occurs immediately and automatically upon confirmation of successful transaction by the payment provider. No physical shipment is required.</p>
@@ -3627,14 +3664,14 @@ export function renderTermsPage(lang: Lang = "ru", origin = "https://threadsview
     <p>Сервис не является официальным продуктом и не аффилирован с корпорацией Meta Platforms Inc., Instagram или Threads. Все зарегистрированные товарные знаки, фирменные наименования и логотипы принадлежат их законным правообладателям.</p>
 
     <h2>3. Политика лимитов на сайте</h2>
-    <p>- Просмотр профилей, постов, фотографий и комментариев на веб-сайте является бесплатным и безлимитным для обычных пользователей.</p>
+    <p>Бесплатно доступны 30 последних постов каждого автора, ещё 15 на все профили за 72 часа с первого использования и 5 веток комментариев в день со сбросом в полночь по Москве.</p>
     <p>- В целях защиты инфраструктуры от спам-атак и автоматических парсеров действует защитный фильтр частоты запросов (Rate Limit): не более 20 запросов к новым (ранее не сохраненным в кеше) профилям за 5 минут с одного IP-адреса.</p>
     <p>- Ранее открытые профили сохраняются в распределенном кеше Cloudflare Edge и отдаются мгновенно без каких-либо ограничений.</p>
 
-    <h2>4. Бесплатный сайт, добровольные пожертвования и подписка в Telegram-боте</h2>
-    <p><b>Сайт.</b> Веб-сайт Threads Viewer бесплатный и не требует регистрации. Сторонняя реклама на сайте не размещается; в рекламном месте показывается только наше собственное объявление о приёме заявок на рекламу.</p>
+    <h2>4. Тарифы сайта, добровольные пожертвования и подписка в Telegram-боте</h2>
+    <p><b>Сайт.</b> Мини даёт 150 дополнительных постов любых авторов на 72 часа с оплаты. При загрузке сначала расходуются бесплатные посты. Повторное открытие в пределах срока бесплатно. Остатки сгорают. На всех тарифах доступно до 100 постов на профиль. Автопродления нет.</p>
     <p><b>Добровольные пожертвования.</b> Пользователь может поддержать проект добровольным пожертвованием на странице <a href="/donate?lang=ru">«Поддержать проект»</a>. Пожертвование не является оплатой услуг, не открывает никаких функций и не создаёт обязательств Сервиса. Пожертвовать можно банковской картой или через СБП с помощью платёжного сервиса RollyPay, а также через Telegram Stars или криптовалюту (USDT через @CryptoBot) в нашем Telegram-боте. Данные карты вводятся на странице платёжного сервиса; Сервис их не получает и не хранит. Если пожертвование отправлено по ошибке, напишите в поддержку - мы рассмотрим возврат.</p>
-    <p><b>Подписка в Telegram-боте.</b> В официальном Telegram-боте <a href="https://t.me/threadsreaderbot" target="_blank" rel="noopener">@threadsreaderbot</a> доступна платная подписка: анонимный мониторинг до 5 авторов Threads с доставкой новых постов в Telegram и запросы в боте без лимита. Тарифы: 3 дня - 25 Telegram Stars / 0,49 USDT; 30 дней - 75 Stars / 1,49 USDT; 90 дней - 175 Stars / 3,49 USDT; 365 дней - 500 Stars / 9,99 USDT. Каждый тариф - разовый платёж без автоматического продления; покупка при действующей подписке продлевает её. Подписка активируется автоматически сразу после оплаты.</p>
+    <p><b>Подписка в Telegram-боте.</b> В официальном Telegram-боте <a href="https://t.me/threadsreaderbot" target="_blank" rel="noopener">@threadsreaderbot</a> доступна платная подписка: анонимный мониторинг до 5 авторов Threads с доставкой новых постов в Telegram и запросы в боте без лимита. Тарифы: 3 дня - 25 Telegram Stars; 30 дней - 75 Stars; 90 дней - 175 Stars; 365 дней - 500 Stars. Каждый тариф - разовый платёж без автоматического продления; покупка при действующей подписке продлевает её. Подписка активируется автоматически сразу после оплаты.</p>
 
     <h2>5. Порядок оформления и доставки цифровых услуг</h2>
     <p>Оказываемые услуги носят исключительно цифровой характер. Предоставление доступа (доставка услуги) происходит мгновенно в автоматическом режиме сразу после подтверждения успешной оплаты банком или платёжным шлюзом. Никакой физической доставки не требуется.</p>

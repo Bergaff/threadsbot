@@ -3,7 +3,7 @@ import { storeHealth } from "./storeHealth";
 import type { Env } from "./config";
 import { stars } from "./storeStars";
 import { enableEuro, euroReady } from "./storeSchema";
-import { EUR_CENTS, COMMERCE_CATALOG as catalog } from "./commerceCatalog";
+import { COMMERCE_CATALOG as catalog } from "./commerceCatalog";
 import { offers, products } from "./store";
 const esc = (x: unknown) =>
   String(x ?? "")
@@ -41,7 +41,7 @@ export async function storeAdmin(req: Request, env: Env) {
     // An admin can inspect the catalog even before the commerce migrations.
     if (req.method !== "GET") return new Response(null, { status: 403 });
     const names = {
-      history: "История автора",
+      history: "Мини · 150 постов · 72 ч",
       day: "Доступ на сутки",
       export: "Экспорт CSV и HTML",
       watch: "Уведомления в Telegram",
@@ -123,7 +123,8 @@ export async function storeAdmin(req: Request, env: Env) {
   ]);
   return new Response(
     `<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Продажи</title><style>body{font:16px system-ui;max-width:920px;margin:auto;padding:20px;color:#192838}table{border-collapse:collapse;width:100%}td,th{overflow-wrap:anywhere;padding:9px;border-bottom:1px solid #ddd;text-align:left}div{overflow:auto}form{padding:8px}button{padding:6px}</style><a href="/admin">← Админка</a><h1>Продажи</h1><p>Остановка новых продаж сохраняет купленные права.</p>
-${eur ? "<p>Цены на английском указаны ориентировочно в евро. Счёт создаётся в рублях по курсу Банка России. Способ оплаты выбирает покупатель на странице RollyPay.</p>" : '<form method="post"><p>В английской версии до обновления доступна только оплата Stars при её настройке. Обновление D1 (0008) сохранит заказы и включит цены в евро.</p><button name="action" value="enable-eur">Обновить D1 и включить EUR</button></form>'}
+<p>EN — только Telegram Stars. RU — рубли и Telegram Stars.</p>
+${eur ? "" : '<form method="post"><button name="action" value="enable-eur">Обновить D1 до 0008</button></form>'}
 ${Object.values(catalog).filter(item=>item.product!=="export")
   .map(
     (p) =>
@@ -133,7 +134,7 @@ ${Object.values(catalog).filter(item=>item.product!=="export")
       p.product +
       " · " +
       p.amountMinor / 100 +
-      " ₽ " + (eur ? "· ≈ €" + (EUR_CENTS[p.product] / 100).toFixed(2) + " " : "") +
+      " ₽ " +
       (starPrices[p.product] ? "· " + starPrices[p.product] + " Stars " : "") +
       (allowed.includes(p.product)
         ? '<button name="stop" value="' +

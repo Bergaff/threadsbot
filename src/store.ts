@@ -1,8 +1,6 @@
+import {readExtras,linkedSubscription} from "./storeReading";
 import { nextReadingDay } from "./commerceCatalog";
 import { recordStep } from "./storeFunnel";
-import { getRate,rubMinor } from "./storeFx";
-import { EUR_CENTS } from "./commerceCatalog";
-import { euroReady } from "./storeSchema";
 import { stars } from "./storeStars";
 import { Telegram } from "./telegram";
 import type { Env } from "./config";
@@ -102,7 +100,7 @@ export async function rights(
       .bind(owner)
       .all<{ product: string; author_id: string }>()
   ).results;
-  const all = rows.some((r) => r.product === "day" || r.product === "premium");
+  const all = !!await linkedSubscription(db,owner) || rows.some((r) => r.product === "day" || r.product === "premium");
   return {
     all,
     history:
@@ -479,6 +477,7 @@ export async function storeApi(req: Request, env: Env) {
       body.order, owner,
     ).first<{currency:string;created_at:string;amount_minor:number;payment_id:string|null;terminal:string|null}>();
     if (!row) return fail("check_status",409);
+    if(lang==="en" && row.currency!=="XTR" && body.checkOnly!=="1")return fail("stars_only",409);
     if (row.currency==="XTR")
       return Date.parse(row.created_at)+900000>now
         ? json({ok:true,sent:true,order:body.order}) : fail("check_status",409);
@@ -503,8 +502,7 @@ export async function storeApi(req: Request, env: Env) {
       author && /^[a-z0-9_][a-z0-9._]{0,29}$/.test(author)
         ? await new Database(env).cache<ProfileData>(author, "web_profile",0,env.WEB_PROFILE_CACHE_MINUTES==="90"?90:undefined)
         : null;
-    const cards=webProducts(env);
-    const fx=lang==="en" && cards.length && await euroReady(db) ? await getRate(now) : null;
+    const cards=lang==="ru"?webProducts(env):[];
     const [used, orders, files, subs, plans] = await db.batch([
       s(
         "SELECT count(*) n FROM store_usage JOIN store_active ON entitlement=id WHERE owner_id=?",
@@ -534,9 +532,10 @@ export async function storeApi(req: Request, env: Env) {
       linked,
       active,
       stars: stars(env),
-      web: lang==="ru" || fx ? cards : [],
-      rubQuotes: fx ? Object.fromEntries(cards.map(p=>[p,rubMinor(p,fx)])) : undefined,
-      webCurrency: lang === "en" ? "EUR" : "RUB",
+      web: cards,
+      webCurrency: lang==="ru"?"RUB":"XTR",
+      botSubscription: linked ? await linkedSubscription(db,owner) : null,
+      reading: (await readExtras(db,owner)).reading,
       freeDepth: COMMERCE_POLICY.freePosts,
       resetAt: nextReadingDay(now),
       exportsUsed: (used.results[0] as { n: number }).n,
@@ -576,8 +575,8 @@ export async function storeApi(req: Request, env: Env) {
   }
   const p = product as Product;
   if (!Object.hasOwn(catalog, p)) return fail("product");
-  const euro = action === "buy" && body.method === "web" && lang === "en" && await euroReady(db);
-  if (action === "buy" && body.method === "web" && lang === "en" && !euro) return fail("unavailable");
+  if (action==="buy" && lang==="en" && body.method!=="stars")return fail("stars_only",409);
+  if (action==="buy" && linked && ["history","day","premium","watch"].includes(p) && await linkedSubscription(db,owner))return fail("already_active");
   const terms = commerceTermsSnapshot(p);
   const bound = terms.authorBound ? author : null;
   const cached = bound
@@ -643,11 +642,11 @@ export async function storeApi(req: Request, env: Env) {
     return fail("too_large");
   if (action !== "buy" || !active.includes(p)) return fail("unavailable");
   if (
-    existing ||
-    (p === "history" && (await rights(db, owner, author)).history)
+    (existing && (p !== "history" || existing.product==="premium" || (await readExtras(db,owner)).reading.paid>0)) ||
+    (p === "history" && (await rights(db, owner, author)).all)
   )
     return fail("already_active");
-  if (p === "history" && posts.length <= COMMERCE_POLICY.freePosts) return fail("short");
+
   if (
     p === "watch" &&
     (await s(
@@ -659,12 +658,7 @@ export async function storeApi(req: Request, env: Env) {
     return fail("already_active");
   const xtr = body.method === "stars";
   if (!xtr && body.method !== "web") return fail("method");
-  // Reject pages that still promise automatic EUR conversion by the provider.
-  const fx=euro ? await getRate(now) : null;
-  if(euro && !fx)return fail("rate_unavailable",503);
-  const invoiceMinor=fx ? rubMinor(p,fx) : terms.amountMinor;
-  if(euro && (body.checkout!=="hosted" || body.currency!=="RUB" || body.eurCents!==String(EUR_CENTS[p]) ||
-    body.amountMinor!==String(invoiceMinor)))return fail("price_changed",409);
+  const invoiceMinor=terms.amountMinor;
   if (!xtr && ((body.currency || "RUB") !== terms.currency ||
       (body.amountMinor !== undefined && body.amountMinor !== String(invoiceMinor))))
     return fail("price_changed", 409);
@@ -680,16 +674,6 @@ export async function storeApi(req: Request, env: Env) {
       ).first<{ telegram_user_id: number }>()
     : null;
   if (xtr && !link) return fail("link_first");
-  // A failed EUR checkout must not block Stars, RUB or a different product.
-  if (euro) {
-    const last = await s(`SELECT updated_at FROM commerce_orders
-      WHERE owner_id=? AND product=? AND author_id IS ? AND currency='RUB' AND json_extract(terms_json,'$.method')='hosted'
-        AND status='failed' AND updated_at>?
-      ORDER BY updated_at DESC LIMIT 1`,owner,p,bound,iso(now-30000))
-      .first<{updated_at:string}>();
-    if (last) return json({ok:false,error:"payment_failed",
-      retryAfter:Math.ceil((Date.parse(last.updated_at)+30000-now)/1000)},429);
-  }
   const order = (xtr ? "xshop_" : "shop_") + id(),
     stamp = iso(now);
   // Telegram pre-checkout rejects an invoice after 15 minutes. Release that checkout slot.
@@ -705,7 +689,6 @@ export async function storeApi(req: Request, env: Env) {
     terms.policyVersion,
     JSON.stringify({
       ...terms,
-      ...(fx ? {method:"hosted",eurCents:EUR_CENTS[p],rateDate:fx.date,rubPerEur10000:fx.units} : {}),
       lang,
       amountMinor: price,
       currency: xtr ? "XTR" : terms.currency,
@@ -724,8 +707,8 @@ export async function storeApi(req: Request, env: Env) {
     try {
       await new Telegram(env.TELEGRAM_TOKEN).sendInvoice(
         link.telegram_user_id,
-        "Threads Viewer · " + p,
-        (bound ? "@" + bound + " · " : "") +
+        "Threads Viewer · " + (p==="history"?"Mini":p),
+        (p==="history"?(lang==="ru"?"150 дополнительных постов любых авторов · ":"150 extra posts across profiles · "):bound ? "@" + bound + " · " : "") +
           terms.durationSeconds / 86400 +
           (lang === "ru"
             ? " дн. Без автопродления"
@@ -753,7 +736,7 @@ export async function storeApi(req: Request, env: Env) {
     amount: price / 100,
     currency: terms.currency,
     // Omit payment_method so the hosted form offers only enabled options.
-    description: "Threads Viewer " + p,
+    description: "Threads Viewer " + (p==="history"?"Mini · 150 posts · 72h":p),
     successUrl: back.href,
     failUrl: back.href,
   }).catch(() => null);
@@ -768,7 +751,6 @@ export async function storeApi(req: Request, env: Env) {
     ).run();
     const reason=rollyFailure(result);
     await recordStep(db,owner,p,terms.currency,reason,lang,String(req.cf?.country || "--"));
-    if (euro) return json({ok:false,error:"payment_failed",retryAfter:30},502);
     return fail("payment_failed", 502);
   }
   await db.batch([

@@ -3,7 +3,7 @@ import { expect, it, vi } from "vitest";
 import { renderProfilePage } from "../src/web";
 import type { Env } from "../src/config";
 
-it("offers plans at 30 without another scrape and hides history on short profiles", async () => {
+it("offers plans at 30 without another scrape and offers Mini on short profiles", async () => {
   const html = await renderProfilePage({STORE_ENABLED:"1",STORE_LIMITS:"1"} as Env,"mosseri",null,null,"ru").text();
   const scripts = Array.from(html.matchAll(/<script>([\s\S]*?)<\/script>/g), m=>m[1]);
   const store = scripts.find(s=>s.includes("window.shopOpen=async"))!;
@@ -21,7 +21,7 @@ it("offers plans at 30 without another scrape and hides history on short profile
   const open=(window as any).shopOpen;
   try {
     await open("prices");
-    expect(modal.textContent).not.toContain("29 ₽");
+    expect(modal.textContent).toContain("150 постов любых авторов");
     expect(modal.textContent).toContain("49 ₽");
     count=31;
     const load=new Function("fetch","renderPostsClient","shopOpen",`
@@ -57,22 +57,16 @@ it.each(["ru","en"] as const)("shows card and Telegram prices before linking (%s
     const buttons=Array.from(modal.querySelectorAll("button"));
     expect(modal.textContent).not.toMatch(/35 Stars|59 ₽|€1.49|CSV|HTML/)
     expect(modal.querySelectorAll('[data-plan]')).toHaveLength(4)
-    expect(modal.textContent).not.toContain("20 Stars")
-    for(const price of (lang==="ru"?["29 ₽","49 ₽","99 ₽","149 ₽"]:["€1.00","€1.29","€1.99","€2.99"]))
+    if(lang==="ru")expect(modal.textContent).not.toContain("20 Stars")
+    for(const price of (lang==="ru"?["29 ₽","49 ₽","99 ₽","149 ₽"]:["20 Stars","30 Stars","60 Stars","90 Stars"]))
       expect(buttons.some(b=>b.textContent?.endsWith(price))).toBe(true);
     modal.querySelector<HTMLButtonElement>('[data-plan="history"]')!.click();
     expect(modal.textContent).toContain("20 Stars");
     if(lang==="ru")expect(modal.querySelector(".store-currency-note")).toBeNull();
     if(lang==="en"){
-      expect(modal.textContent).not.toMatch(/100[.,]00|[0-9] RUB|converts it to euros/);
-      const note=modal.querySelector('.store-currency-note')!;
-      expect(note.querySelector('strong')?.textContent).toContain("Russian rubles (RUB)");
-      expect(note.textContent).toContain("converted amount before you pay");
-      expect(note.nextElementSibling).toBe(modal.querySelector('[data-eur]'));
-      expect(note.nextElementSibling?.getAttribute("aria-describedby")).toBe(note.id);
-      expect(modal.querySelector('[data-stars]')?.hasAttribute("aria-describedby")).toBe(false);
-      expect(modal.querySelector('[data-eur]')?.textContent).toContain("RollyPay");
-      expect(modal.textContent).toContain("≈ €1.00");
+      expect(modal.textContent).not.toMatch(/RUB|RollyPay|₽|€/);
+      expect(modal.textContent).toContain("150 extra posts");
+      expect(modal.textContent).toContain("72h");
     }
     modal.querySelector<HTMLButtonElement>('[data-stars="history"]')!.click();
     await vi.waitFor(()=>expect(modal.querySelector("a")?.href).toBe("https://t.me/threadsreaderbot?start=test"));
@@ -139,12 +133,12 @@ it.each(["ru","en"] as const)("hides internal profile errors and goes straight t
  try{
    await (window as any).shopOpen("prices");
    modal.querySelector<HTMLButtonElement>('[data-plan="day"]')!.click();
-   for(const price of [lang==="ru"?"49 ₽":"€1.29","30 Stars"]){
+   for(const price of (lang==="ru"?["49 ₽","30 Stars"]:["30 Stars"])){
      Array.from(modal.querySelectorAll("button")).find(b=>b.textContent?.endsWith(price))!.click();
      await vi.waitFor(()=>expect(modal.textContent).toContain(lang==="ru"?"Ой, что-то пошло":"Oops, something went"));
    }
    expect(confirm).not.toHaveBeenCalled();
-   expect(calls.filter(a=>a==="buy")).toHaveLength(2);
+   expect(calls.filter(a=>a==="buy")).toHaveLength(lang==="ru"?2:1);
    expect(modal.textContent).not.toContain(internal);
  }finally{
    delete (window as any).shopOpen;
@@ -177,22 +171,22 @@ it.each(["en","ru"] as const)("keeps old foreign invoices out of %s prices and c
    const click=()=>{
      modal.querySelector<HTMLButtonElement>('[data-plan="day"]')!.click();
      expect(modal.textContent).toContain("30 Stars");
-     Array.from(modal.querySelectorAll("button")).find(b=>b.textContent?.endsWith(en?"€1.29":"49 ₽"))!.click();
+     Array.from(modal.querySelectorAll("button")).find(b=>b.textContent?.endsWith(en?"30 Stars":"49 ₽"))!.click();
    };
    await open("prices");
    expect(modal.textContent).not.toMatch(en?/RUB|₽/:/€/);
-   for(const price of [en?"€1.29":"49 ₽",en?"€2.99":"149 ₽"])expect(modal.textContent).toContain(price);
+   for(const price of [en?"30 Stars":"49 ₽",en?"90 Stars":"149 ₽"])expect(modal.textContent).toContain(price);
    click();
    await vi.waitFor(()=>expect(calls.some(c=>c.event==="blocked")).toBe(true));
    expect(calls.some(c=>c.action==="buy")).toBe(false);
    await open("account");
-   expect(modal.textContent).toContain(en?"49 RUB":"€1.29");
+   expect(modal.textContent).toContain(en?"Previous card order":"€1.29");
    expired=true;
    await open("prices");
    click();
-   await vi.waitFor(()=>expect(calls.find(c=>c.action==="buy")?.currency).toBe("RUB"));
+   await vi.waitFor(()=>expect(calls.find(c=>c.action==="buy")?.currency).toBe(en?"XTR":"RUB"));
    expect(calls.filter(c=>c.event==="click")).toHaveLength(2);
-   if(en)expect(calls.find(c=>c.action==="buy")).toMatchObject({amountMinor:"12900",eurCents:"129",checkout:"hosted"});
+   if(en)expect(calls.find(c=>c.action==="buy")).toMatchObject({amountMinor:"30",method:"stars"});
  }finally{
    delete (window as any).shopOpen;
    delete (window as any).shopInit;
@@ -202,7 +196,7 @@ it.each(["en","ru"] as const)("keeps old foreign invoices out of %s prices and c
 
 it("replaces repeated checkout errors with a single Stars suggestion",async()=>{
  const {storePanel}=await import("../src/storeUi");
- const [markup,js]=storePanel("author","en").split("<script>");
+ const [markup,js]=storePanel("author","ru").split("<script>");
  document.body.innerHTML=markup;
  const modal=document.querySelector("dialog")!;
  modal.showModal=()=>{modal.open=true};
@@ -212,7 +206,7 @@ it("replaces repeated checkout errors with a single Stars suggestion",async()=>{
  try{
    await (window as any).shopOpen("prices");
    modal.querySelector<HTMLButtonElement>('[data-plan="day"]')!.click();
-   const card=Array.from(modal.querySelectorAll("button")).find(b=>b.textContent?.endsWith("€1.29"))!;
+   const card=Array.from(modal.querySelectorAll("button")).find(b=>b.textContent?.endsWith("49 ₽"))!;
    for(let i=0;i<3;i++){
      card.click();
      await vi.waitFor(()=>expect(card.disabled).toBe(false));
@@ -251,32 +245,7 @@ it("counts down to midnight, offers a day pass first and creates no order on pla
  }
 });
 
-it("temporarily disables just the rejected EUR method and keeps Stars available",async()=>{
- vi.useFakeTimers();
- const {storePanel}=await import("../src/storeUi");
- const [markup,js]=storePanel("author","en").split("<script>");
- document.body.innerHTML=markup;
- const modal=document.querySelector("dialog")!;
- modal.showModal=()=>{modal.open=true};
- const fetch=async(_:string,init:RequestInit)=>({json:async()=>JSON.parse(String(init.body)).action==="buy"
-   ?{ok:false,error:"payment_failed",retryAfter:30}:{ok:true,plans:[],active:["day"],web:["day"],rubQuotes:{history:10000,day:12900,watch:19900,premium:29900},webCurrency:"EUR",stars:{day:30}}});
- new Function("fetch",js.split("</script>")[0])(fetch);
- try{
-   await (window as any).shopOpen("prices");
-   modal.querySelector<HTMLButtonElement>('[data-plan="day"]')!.click();
-   const card=modal.querySelector<HTMLButtonElement>('[data-eur="day"]')!;
-   card.click();
-   await vi.advanceTimersByTimeAsync(1000);
-   expect(card.disabled).toBe(true);
-   expect(card.textContent).toContain("29s");
-   expect(modal.querySelector<HTMLButtonElement>('[data-stars="day"]')!.disabled).toBe(false);
-   await vi.advanceTimersByTimeAsync(29000);
-   expect(card.disabled).toBe(false);
-   expect(card.textContent).toContain("€1.29");
- }finally{vi.useRealTimers();document.body.replaceChildren();delete (window as any).shopOpen;delete (window as any).shopInit}
-});
-
-it("keeps the English EUR estimate on resumed orders and purchases without showing the RUB conversion",async()=>{
+it("does not resume old card orders in English",async()=>{
  const {storePanel}=await import("../src/storeUi");
  const [markup,js]=storePanel("author","en").split("<script>");
  document.body.innerHTML=markup;
@@ -288,11 +257,8 @@ it("keeps the English EUR estimate on resumed orders and purchases without showi
  try{
    for(const mode of ["prices","account"]){
      await (window as any).shopOpen(mode);
-     expect(modal.textContent).toContain("Resume payment");
-     expect(modal.textContent).toContain("≈ €2.99");
-     expect(modal.textContent).toContain("billed in RUB");
-     expect(modal.querySelector(".store-currency-note")?.nextElementSibling?.textContent).toContain("Resume payment");
-     expect(modal.textContent).not.toMatch(/293[.,]45|29345|₽/);
+     expect(modal.textContent).not.toMatch(/Resume payment|293[.,]45|29345|₽|€|RUB/);
+     if(mode==="prices")expect(modal.textContent).toContain("90 Stars");
    }
  }finally{document.body.replaceChildren();delete (window as any).shopOpen;delete (window as any).shopInit}
 });
