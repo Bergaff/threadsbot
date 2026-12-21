@@ -42,7 +42,7 @@ function showError(err){
 }
 function button(txt,fn){
  const b=document.createElement('button');b.className='btn-sharp';b.style.cssText='display:block;width:100%;margin:8px 0;white-space:normal;height:auto;padding:10px'
- b.textContent=txt;b.onclick=async()=>{b.disabled=true;body.querySelector('[role="alert"]')?.remove();try{await fn()}catch(err){showError(err)}finally{b.disabled=false}};body.appendChild(b);return b
+ b.textContent=txt;b.onclick=async()=>{b.disabled=true;body.querySelector('[role="alert"]')?.remove();try{await fn()}catch(err){showError(err)}finally{if(!b.dataset.cooling)b.disabled=false}};body.appendChild(b);return b
 }
 function track(product,currency,event){
  if(product&&currency)call('metric',{product,currency,event}).catch(()=>{})
@@ -52,6 +52,26 @@ async function call(action,data={}){
  const v=await r.json()
  if(!v.ok&&v.error==='payment_failed'&&data.method==='web'){
    const alt=Array.from(body.querySelectorAll('button')).find(b=>b.dataset.stars===data.product)
+   const card=body.querySelector('[data-eur="'+data.product+'"]')
+   if(card && v.retryAfter>0){
+     const label=card.textContent
+     const end=Date.now()+Math.min(30,v.retryAfter)*1000
+     card.dataset.cooling='1'
+     const tick=()=>{
+       const seconds=Math.ceil((end-Date.now())/1000)
+       if(seconds<=0||!card.isConnected){
+         clearInterval(timer)
+         card.textContent=label
+         delete card.dataset.cooling
+         card.disabled=false
+         return
+       }
+       card.textContent=label+tr(' · повтор через ',' · retry in ')+seconds+tr(' с','s')
+     }
+     const timer=setInterval(tick,1000)
+     tick()
+     if(alt)alt.focus()
+   }
    if(alt)throw new ShopNotice(tr('Оплата картой временно недоступна. Выберите Telegram Stars или попробуйте позже.','Card checkout is unavailable. Choose Telegram Stars or try again later.'))
  }
  if(!v.ok&&action==='checkout'&&['expired_invoice','check_status'].includes(v.error))return {closed:v.error}
@@ -243,6 +263,7 @@ window.shopOpen=async function(mode,retry,selected){
  }catch(err){track(p,currency,'error');throw err}
  })
  if(method==='stars')choice.dataset.stars=p
+ if(currency==='EUR')choice.dataset.eur=p
  }
  line(tr('Код восстановления необязателен. Получите его в «Моих покупках» перед сменой браузера.','Recovery codes are optional. Get one in My purchases before switching browsers.'))
  button(tr('Назад','Back'),()=>shopOpen(mode,retry))

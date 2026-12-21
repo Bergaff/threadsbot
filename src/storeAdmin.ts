@@ -100,7 +100,7 @@ export async function storeAdmin(req: Request, env: Env) {
   <p>Уникальные покупатели на каждом этапе по тарифу и валюте. Переход означает нажатие для открытия кассы или бота. Оплату и выдачу подтверждает сервер.</p>
   ${table(funnel[0].results)}
   <details open><summary>Действия покупателей · последние 200 записей</summary>
-  <p>Один код на аккаунт сайта. Telegram ID виден после привязки. Одинаковые действия за день объединены, время последнего указано по Москве. Дни учитываются по UTC. Для отказов RollyPay показаны HTTP-код и подсказка по проверке кассы.</p>
+  <p>Один код на аккаунт сайта. Telegram ID виден после привязки. Одинаковые действия за день объединены, время последнего указано по Москве. Дни учитываются по UTC. Для отказов RollyPay показаны HTTP-код и подсказка по ответу кассы. Номер заказа для поддержки указан ниже. При отказах только в EUR проверьте подключение intl_card.</p>
   ${table(funnel[1].results.map(r=>({...r,Этап:stepLabels[String(r.Этап)]||r.Этап})))}</details>` : "<p>Статистика этапов временно недоступна.</p>";
   const starPrices = stars(env);
   const active = await offers(env),
@@ -118,7 +118,7 @@ export async function storeAdmin(req: Request, env: Env) {
       "SELECT count(*) AS subscriptions,count(distinct author) AS authors FROM store_following",
     ),
     env.DB.prepare(
-      "SELECT id,product,status,currency,amount_minor,created_at FROM commerce_orders WHERE status IN ('paid','refund_pending','failed') ORDER BY updated_at DESC LIMIT 50",
+      "SELECT id AS order_id,substr(owner_id,1,10) AS Посетитель,product AS Тариф,status AS Статус,currency AS Валюта,amount_minor/CASE WHEN currency='XTR' THEN 1 ELSE 100.0 END AS Сумма,CASE currency WHEN 'EUR' THEN 'intl_card' WHEN 'XTR' THEN 'Stars' ELSE 'RollyPay' END AS Метод,datetime(created_at,'+3 hours') AS МСК FROM commerce_orders WHERE status IN ('created','pending','paid','refund_pending','failed') ORDER BY updated_at DESC LIMIT 50",
     ),
   ]);
   return new Response(

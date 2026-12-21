@@ -237,3 +237,28 @@ it("counts down to midnight, offers a day pass first and creates no order on pla
    vi.useRealTimers();document.body.replaceChildren();delete (window as any).shopOpen;delete (window as any).shopInit;
  }
 });
+
+it("temporarily disables just the rejected EUR method and keeps Stars available",async()=>{
+ vi.useFakeTimers();
+ const {storePanel}=await import("../src/storeUi");
+ const [markup,js]=storePanel("author","en").split("<script>");
+ document.body.innerHTML=markup;
+ const modal=document.querySelector("dialog")!;
+ modal.showModal=()=>{modal.open=true};
+ const fetch=async(_:string,init:RequestInit)=>({json:async()=>JSON.parse(String(init.body)).action==="buy"
+   ?{ok:false,error:"payment_failed",retryAfter:30}:{ok:true,plans:[],active:["day"],web:["day"],webCurrency:"EUR",stars:{day:30}}});
+ new Function("fetch",js.split("</script>")[0])(fetch);
+ try{
+   await (window as any).shopOpen("prices");
+   modal.querySelector<HTMLButtonElement>('[data-plan="day"]')!.click();
+   const card=modal.querySelector<HTMLButtonElement>('[data-eur="day"]')!;
+   card.click();
+   await vi.advanceTimersByTimeAsync(1000);
+   expect(card.disabled).toBe(true);
+   expect(card.textContent).toContain("29s");
+   expect(modal.querySelector<HTMLButtonElement>('[data-stars="day"]')!.disabled).toBe(false);
+   await vi.advanceTimersByTimeAsync(29000);
+   expect(card.disabled).toBe(false);
+   expect(card.textContent).toContain("€1.29");
+ }finally{vi.useRealTimers();document.body.replaceChildren();delete (window as any).shopOpen;delete (window as any).shopInit}
+});

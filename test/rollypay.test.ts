@@ -248,3 +248,18 @@ it("classifies payment errors without exposing provider data",async()=>{
  expect(hint).toContain("валюту");
  expect(hint).not.toContain("secret_hidden");
 });
+
+it.each([
+  ["terminal not found","касса не найдена"],
+  ["intl_card is not enabled for this terminal","способ оплаты недоступен"],
+  ["Способ оплаты не подключен для данной кассы","способ оплаты недоступен"],
+  ["payment cap exceeded for terminal","лимит платежей"],
+  ["Minimum amount for terminal","проверьте сумму"],
+  ["currency not allowed on terminal","проверьте валюту"],
+  ["unknown terminal error","причина не распознана"],
+])("distinguishes RollyPay rejection %s",async(error,expected)=>{
+ const {rollyFailure}=await import("../src/rollypay");
+ const reason=rollyFailure({ok:false,status:400,error:"api.rollypay.io: HTTP 400 "+error});
+ expect(reason).toContain(expected);
+ expect(reason).not.toContain("ключ");
+});

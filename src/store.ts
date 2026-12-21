@@ -671,6 +671,16 @@ export async function storeApi(req: Request, env: Env) {
       ).first<{ telegram_user_id: number }>()
     : null;
   if (xtr && !link) return fail("link_first");
+  // A failed EUR checkout must not block Stars, RUB or a different product.
+  if (euro) {
+    const last = await s(`SELECT updated_at FROM commerce_orders
+      WHERE owner_id=? AND product=? AND author_id IS ? AND currency='EUR'
+        AND status='failed' AND updated_at>?
+      ORDER BY updated_at DESC LIMIT 1`,owner,p,bound,iso(now-30000))
+      .first<{updated_at:string}>();
+    if (last) return json({ok:false,error:"payment_failed",
+      retryAfter:Math.ceil((Date.parse(last.updated_at)+30000-now)/1000)},429);
+  }
   const order = (xtr ? "xshop_" : "shop_") + id(),
     stamp = iso(now);
   // Telegram pre-checkout rejects an invoice after 15 minutes. Release that checkout slot.
@@ -743,10 +753,12 @@ export async function storeApi(req: Request, env: Env) {
     !result.payUrl?.startsWith("https://")
   ) {
     await s(
-      "UPDATE commerce_orders SET status='failed' WHERE id=? AND status='created'",
-      order,
+      "UPDATE commerce_orders SET status='failed',updated_at=? WHERE id=? AND status='created'",
+      iso(),order,
     ).run();
-    await recordStep(db,owner,p,terms.currency,rollyFailure(result),lang,String(req.cf?.country || "--"));
+    const reason=rollyFailure(result);
+    await recordStep(db,owner,p,terms.currency,reason,lang,String(req.cf?.country || "--"));
+    if (euro) return json({ok:false,error:"payment_failed",retryAfter:30},502);
     return fail("payment_failed", 502);
   }
   await db.batch([

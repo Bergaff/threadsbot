@@ -133,10 +133,12 @@ export async function createRollyPayment(env: Env, input: RollyCreateInput): Pro
     if (res.ok && data?.pay_url) {
       return { ok: true, payUrl: String(data.pay_url), paymentId: data.payment_id ? String(data.payment_id) : undefined, status: res.status };
     }
-    const msg = data ? String(data.error || data.message || data.detail || JSON.stringify(data)).slice(0, 200) : text.replace(/\s+/g, " ").slice(0, 120);
+    const detail = data?.error || data?.message || data?.detail;
+    const msg = data ? (typeof detail === "string" ? detail : JSON.stringify(detail || data)).slice(0, 300)
+      : text.replace(/\s+/g, " ").slice(0, 120);
     lastError = `${base.replace("https://", "")}: HTTP ${res.status} ${msg}`.trim();
     // Ответ по существу от настоящего API (ошибка ключа, суммы и т.п.) - другой адрес не поможет
-    if (data && res.status !== 404 && res.status !== 405 && res.status < 500) break;
+    if (res.status >= 400 && res.status < 500 && ![404,405].includes(res.status)) break;
   }
   return { ok: false, error: lastError, status: lastStatus };
 }
@@ -276,7 +278,10 @@ export async function lookupRollyPayment(env: Env, paymentId: string) {
 // Never persist provider response bodies, checkout tokens or API credentials.
 export function rollyFailure(result:RollyCreateResult|null) {
   const status=result?.status || 0;
-  const message=result?.error || "";
+  // Ignore the API hostname: a custom base URL may itself contain "terminal".
+  const message=(result?.error || "").replace(/^.*?HTTP [0-9]{3} /,"").toLowerCase().replace(/[_-]+/g," ");
+  const method=/intl card|international card|payment method|способ.{0,12}оплат|метод.{0,12}оплат|международн.{0,10}карт/.test(message);
+  const disabled=/not (?:enabled|allowed|available|supported|activated|configured|connected)|disabled|unavailable|unsupported|отключ|недоступ|не (?:подключ|доступ|актив|поддерж|разреш|включ|настро)/.test(message);
   const reason = !status ? "нет ответа от API"
     : status === 401 ? "авторизация API или nonce"
     : status === 403 ? "доступ запрещён, проверьте права кассы"
@@ -284,11 +289,15 @@ export function rollyFailure(result:RollyCreateResult|null) {
     : status === 429 ? "лимит запросов"
     : status >= 500 ? "ошибка сервиса кассы"
     : status >= 200 && status < 300 ? "нет номера платежа или корректной ссылки"
-    : /terminal|терминал|касс[аыу]/i.test(message) ? "проверьте ID кассы и ключ"
-    : /payment cap|лимит платеж/i.test(message) ? "лимит платежей кассы"
-    : /amount|сумм|minimum/i.test(message) ? "проверьте сумму и минимум кассы"
-    : /currency|валют|intl_card|payment.method|способ оплат/i.test(message) ? "проверьте валюту и доступность способа оплаты"
-    : /redirect|url/i.test(message) ? "проверьте адрес возврата"
-    : "запрос отклонён, проверьте настройки кассы";
+    : /terminal (?:was )?not found|(?:касса|терминал) не найден/.test(message) ? "касса не найдена (terminal not found)"
+    : /payment cap|лимит платеж|лимит платёж/.test(message) ? "лимит платежей кассы"
+    : /amount|сумм|minimum/.test(message) ? "проверьте сумму и минимум кассы"
+    : /redirect|url/.test(message) ? "проверьте адрес возврата"
+    : /currency|валют/.test(message) ? "проверьте валюту и доступность способа оплаты"
+    : method && disabled ? "способ оплаты недоступен для этой кассы"
+    : method ? "проверьте способ оплаты в кассе"
+    : /invalid terminal id|terminal id (?:is )?(?:invalid|required)|неверн.{0,10}(?:id|идентификатор) (?:кассы|терминала)/.test(message) ? "проверьте ID кассы"
+    : /terminal|терминал|касс[аыуе]/.test(message) && disabled ? "ограничение кассы, проверьте подключённые способы оплаты"
+    : "причина не распознана, уточните по номеру заказа в RollyPay";
   return "RollyPay · " + (status ? "HTTP "+status+" · " : "") + reason;
 }
