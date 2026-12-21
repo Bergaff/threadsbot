@@ -29,8 +29,8 @@ max_retries = 3
 max_concurrency = 1
 
 [triggers]
-# Для STORE_ENABLED добавьте второе расписание "*/5 * * * *" для выдачи и уведомлений.
-crons = ["0 */6 * * *"] # очистка + самодиагностика cookies каждые 6ч
+# Обслуживание каждые 6 ч. Очередь магазина каждые 5 мин только при STORE_ENABLED=1.
+crons = ["0 */6 * * *", "*/5 * * * *"]
 
 [observability]
 enabled = false
@@ -54,7 +54,7 @@ STATS_EXCLUDE_IDS = "369330135,657708753"
 BASE_URL = "https://www.threads.com"
 SITE_URL = "https://threadsviewer.online"
 SITE_DOMAIN = "threadsviewer.online"
-VERSION = "pr132-profile-cleanup"
+VERSION = "pr133-free-30"
 BOT_USERNAME = "threadsreaderbot"
 # Касса RollyPay (оплата картой/СБП). UUID кассы не секрет.
 # Секреты задаются командами: npx wrangler secret put ROLLYPAY_API_KEY / ROLLYPAY_SIGNING_SECRET

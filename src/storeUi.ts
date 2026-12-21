@@ -1,4 +1,4 @@
-import { COMMERCE_CATALOG as catalog } from "./commerceCatalog";
+import { COMMERCE_POLICY, COMMERCE_CATALOG as catalog } from "./commerceCatalog";
 // All dynamic data in this panel is inserted as text, never HTML.
 export function storePanel(author: string, lang: string) {
   const names =
@@ -38,7 +38,7 @@ function button(txt,fn){
 async function call(action,data={}){
  const r=await fetch('/store/api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({author,lang,action,...data})})
  const v=await r.json()
- if(!v.ok)throw Error(({short:tr('Пока нет подтверждённых постов сверх 20','No confirmed posts beyond 20'),refresh_profile:tr('Обновите профиль и повторите','Refresh the profile first'),code:tr('Неверный код или ссылка истекла','Incorrect code or expired link'),pending:tr('Счёт уже создан','Invoice already created'),limit:tr('Лимит исчерпан','Limit reached'),already_active:tr('Уже оплачено','Already active')})[v.error]||tr('Действие недоступно. Проверьте покупки.','Unavailable. Check your purchases.'))
+ if(!v.ok)throw Error(({short:tr('Пока нет подтверждённых постов сверх ${COMMERCE_POLICY.freePosts}','No confirmed posts beyond ${COMMERCE_POLICY.freePosts}'),refresh_profile:tr('Обновите профиль и повторите','Refresh the profile first'),code:tr('Неверный код или ссылка истекла','Incorrect code or expired link'),pending:tr('Счёт уже создан','Invoice already created'),limit:tr('Лимит исчерпан','Limit reached'),already_active:tr('Уже оплачено','Already active')})[v.error]||tr('Действие недоступно. Проверьте покупки.','Unavailable. Check your purchases.'))
  return v
 }
 let initializing
@@ -53,7 +53,7 @@ window.shopOpen=async function(mode,retry){
  const recovery=sessionStorage.getItem('storeRecovery')
  if(recovery){line(tr('Сохраните секретный код восстановления перед оплатой. Не отправляйте его никому.','Save this private recovery code before paying. Never share it.'));line(recovery);button(tr('Код сохранён','Saved'),()=>{sessionStorage.removeItem('storeRecovery');return shopOpen(mode,retry)})}
  if(mode==='comments')line(tr('Бесплатно доступны 3 ветки за 24 часа. Уже открытые можно читать повторно.','Read 3 threads free every 24 hours. Previously opened threads remain available.'))
- if(mode==='history')line(tr('Бесплатные 20 постов прочитаны. История открывает до 100 доступных публикаций этого автора.','You reached 20 free posts. History unlocks up to 100 available posts by this author.'))
+ if(mode==='history')line(tr('Бесплатные ${COMMERCE_POLICY.freePosts} постов прочитаны. История открывает до 100 доступных публикаций этого автора.','You reached ${COMMERCE_POLICY.freePosts} free posts. History unlocks up to 100 available posts by this author.'))
  if(retry)line(tr('Лимит обновится ','Limit resets ')+when(retry))
  const premium=v.plans.some(p=>p.product==='premium')
  if(mode==='account'){

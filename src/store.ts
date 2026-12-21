@@ -2,6 +2,7 @@ import { stars } from "./storeStars";
 import { Telegram } from "./telegram";
 import type { Env } from "./config";
 import {
+  COMMERCE_POLICY,
   commerceTermsSnapshot,
   COMMERCE_CATALOG as catalog,
   type CommerceProduct as Product,
@@ -591,7 +592,7 @@ export async function storeApi(req: Request, env: Env) {
     (p === "history" && (await rights(db, owner, author)).history)
   )
     return fail("already_active");
-  if (p === "history" && posts.length <= 20) return fail("short");
+  if (p === "history" && posts.length <= COMMERCE_POLICY.freePosts) return fail("short");
   if (
     p === "watch" &&
     (await s(

@@ -24,6 +24,8 @@ describe("opt-in storefront", () => {
       const script = html.split("<script>")[1].split("</script>")[0];
       expect(() => new Function(script)).not.toThrow();
       expect(html).toContain("threadsreaderbot");
+      expect(html).toContain("30 free posts");
+      expect(html).toContain("Бесплатные 30 постов");
     }
   });
   it("checks origin before creating a session", async () => {

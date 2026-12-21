@@ -1,5 +1,6 @@
 import {starUpdate} from "./storeStars";
 import {account, storeApi, rights, limitedComments, offers, json as storeJson} from "./store";
+import { COMMERCE_POLICY } from "./commerceCatalog";
 import {runStore, cleanStore} from "./storeWatch";
 import {isolateStoreRequest} from "./cache";
 import { makeRequestMetric, writeRequestMetric, markJoined, markHttpFirst, markCommentRepeat } from "./experimentMetrics";
@@ -893,7 +894,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const { isPremium, newAuthCookie } = await checkPremiumUser(request, env);
       const fresh = await db.cache<ProfileData>(username, "web_profile", 0, webProfileTtl);
       const cached = fresh || (await staleProfile(db, username));
-      let res = renderProfilePage(env, username, env.STORE_ENABLED==="1" && env.STORE_LIMITS==="1" && cached?.posts ? {...cached,posts:cached.posts.slice(0,20),endReached:false}:cached, null, lang, isPremium, country, targetPostId, url.origin);
+      let res = renderProfilePage(env, username, env.STORE_ENABLED==="1" && env.STORE_LIMITS==="1" && cached?.posts ? {...cached,posts:cached.posts.slice(0,COMMERCE_POLICY.freePosts),endReached:false}:cached, null, lang, isPremium, country, targetPostId, url.origin);
       if (extendedWebProfileCache) res.headers.set("cache-control", "no-store");
       if (newAuthCookie) {
         res = new Response(res.body, res);
@@ -941,7 +942,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const stale = !cached && !forceRefresh ? await staleProfile(db, username) : null;
       const initialData = isNotFound ? null : ((cached || stale) as ProfileData);
       const errorMsg = isNotFound ? (lang === "en" ? "Profile Not Found in Threads" : "Профиль не найден в Threads") : null;
-      let res = renderProfilePage(env, username, env.STORE_ENABLED==="1" && env.STORE_LIMITS==="1" && initialData?.posts ? {...initialData,posts:initialData.posts.slice(0,20),endReached:false}:initialData, errorMsg, lang, isPremium, country, undefined, url.origin);
+      let res = renderProfilePage(env, username, env.STORE_ENABLED==="1" && env.STORE_LIMITS==="1" && initialData?.posts ? {...initialData,posts:initialData.posts.slice(0,COMMERCE_POLICY.freePosts),endReached:false}:initialData, errorMsg, lang, isPremium, country, undefined, url.origin);
       if (extendedWebProfileCache) res.headers.set("cache-control", "no-store");
       if (isNotFound) {
         res = new Response(res.body, {
@@ -1003,7 +1004,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       // скрапер глубже (N + 20) и объединяем результат с кешем.
       // ==========================================
       if (url.searchParams.get("more") === "1") {
-        const have = Math.max(0, Math.min(limitedProfiles.has(request)?20:MORE_POSTS_MAX, parseInt(url.searchParams.get("have") || "0", 10) || 0));
+        const have = Math.max(0, Math.min(limitedProfiles.has(request)?COMMERCE_POLICY.freePosts:MORE_POSTS_MAX, parseInt(url.searchParams.get("have") || "0", 10) || 0));
         const noStore = { "cache-control": "no-store" };
         const cachedRaw = await db.cache<any>(username, "web_profile", 0, webProfileTtl);
         const cachedOk = cachedRaw && !cachedRaw.notFound && cachedRaw.status !== "user_not_found" ? cachedRaw : null;
@@ -1597,10 +1598,10 @@ export default {
       const result=await load()
       if(!allowed && result.ok){
         const body=await result.json<any>()
-        if(body.posts?.length>20){
+        if(body.posts?.length>COMMERCE_POLICY.freePosts){
           const q=new URL(request.url).searchParams;
-          if(q.get("more")==="1" && Number(q.get("have"))>=20) return storeJson({ok:false,offer:"history"},402)
-          body.posts=body.posts.slice(0,20);body.hasMore=true;body.endReached=false
+          if(q.get("more")==="1" && Number(q.get("have"))>=COMMERCE_POLICY.freePosts) return storeJson({ok:false,offer:"history"},402)
+          body.posts=body.posts.slice(0,COMMERCE_POLICY.freePosts);body.hasMore=true;body.endReached=false
         }
         response=storeJson(body)
       }else response=result
