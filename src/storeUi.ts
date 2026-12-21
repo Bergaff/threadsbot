@@ -50,7 +50,7 @@ function track(product,currency,event){
 async function call(action,data={}){
  const r=await fetch('/store/api',{method:'POST',keepalive:action==='metric',headers:{'Content-Type':'application/json'},body:JSON.stringify({author,lang,action,...data})})
  const v=await r.json()
- if(!v.ok&&v.error==='payment_failed'&&data.method==='web'){
+ if(!v.ok&&['payment_failed','rate_unavailable'].includes(v.error)&&data.method==='web'){
    const alt=Array.from(body.querySelectorAll('button')).find(b=>b.dataset.stars===data.product)
    const card=body.querySelector('[data-eur="'+data.product+'"]')
    if(card && v.retryAfter>0){
@@ -76,7 +76,7 @@ async function call(action,data={}){
  }
  if(!v.ok&&action==='checkout'&&['expired_invoice','check_status'].includes(v.error))return {closed:v.error}
  if(!v.ok&&v.error==='pending'&&action==='buy')return {pending:true}
- if(!v.ok)throw new ShopNotice(({price_changed:tr('Цена изменилась. Откройте тарифы заново.','Price changed. Reopen pricing to confirm.'),payment_failed:tr('Не удалось создать счёт. Попробуйте позже.','Could not create the payment. Please try again later.'),short:tr('Пока нет подтверждённых постов сверх ${COMMERCE_POLICY.freePosts}','No confirmed posts beyond ${COMMERCE_POLICY.freePosts}'),refresh_profile:tr('Обновите профиль и повторите','Refresh the profile first'),code:tr('Неверный код или ссылка истекла','Incorrect code or expired link'),pending:tr('Откройте «Мои покупки», чтобы продолжить оплату.','Open My purchases to resume payment.'),check_status:tr('Обновите список покупок.','Refresh your purchases.'),missing_url:tr('Не удалось открыть счёт. Повторите позже или напишите в поддержку /paysupport.','Unable to open checkout. Retry later or contact /paysupport.'),limit:tr('Лимит исчерпан','Limit reached'),already_active:tr('Уже оплачено','Already active')})[v.error]||tr('Действие недоступно. Проверьте покупки.','Unavailable. Check your purchases.'))
+ if(!v.ok)throw new ShopNotice(({rate_unavailable:'Exchange rate unavailable. Reopen pricing or try later.',price_changed:tr('Цена изменилась. Откройте тарифы заново.','Price changed. Reopen pricing to confirm.'),payment_failed:tr('Не удалось создать счёт. Попробуйте позже.','Could not create the payment. Please try again later.'),short:tr('Пока нет подтверждённых постов сверх ${COMMERCE_POLICY.freePosts}','No confirmed posts beyond ${COMMERCE_POLICY.freePosts}'),refresh_profile:tr('Обновите профиль и повторите','Refresh the profile first'),code:tr('Неверный код или ссылка истекла','Incorrect code or expired link'),pending:tr('Откройте «Мои покупки», чтобы продолжить оплату.','Open My purchases to resume payment.'),check_status:tr('Обновите список покупок.','Refresh your purchases.'),missing_url:tr('Не удалось открыть счёт. Повторите позже или напишите в поддержку /paysupport.','Unable to open checkout. Retry later or contact /paysupport.'),limit:tr('Лимит исчерпан','Limit reached'),already_active:tr('Уже оплачено','Already active')})[v.error]||tr('Действие недоступно. Проверьте покупки.','Unavailable. Check your purchases.'))
  return v
 }
 let initializing
@@ -141,13 +141,16 @@ window.shopOpen=async function(mode,retry,selected){
  })
  button(tr('Мои покупки','My purchases'),()=>shopOpen('account'))
  }
+ function orderPrice(o){
+   return o.eur_cents?'≈ '+money(o.eur_cents,'EUR')+' · '+money(o.amount_minor,'RUB'):money(o.amount_minor,o.currency)
+ }
  function resume(o){
    if(o.status==='created'){
      line(tr('Готовим счёт. Обновите список через несколько секунд.','Preparing invoice. Refresh in a few seconds.'))
      button(tr('Обновить','Refresh'),()=>shopOpen(mode,retry))
      return
    }
-   const label=names[o.product]+(o.author_id?' @'+o.author_id:'')+' · '+money(o.amount_minor,o.currency)
+   const label=names[o.product]+(o.author_id?' @'+o.author_id:'')+' · '+orderPrice(o)
    button(tr('Продолжить оплату · ','Resume payment · ')+label,async()=>{
      track(o.product,o.currency,'resume')
      const r=await call('checkout',{order:o.id})
@@ -171,7 +174,7 @@ window.shopOpen=async function(mode,retry,selected){
  for(const p of v.plans)line(names[p.product]+' '+(p.author_id||'')+' · '+when(p.expires_at))
  const labels={created:'Создаётся',pending:'Ожидает оплаты',cancelled:'Отменён',failed:'Ошибка',paid:'Оплачен',fulfilled:'Выполнен',refunded:'Возврат',refund_pending:'Ожидает возврата'}
  for(const o of v.orders){
-   line(when(o.created_at)+' · '+names[o.product]+(o.author_id?' @'+o.author_id:'')+' · '+money(o.amount_minor,o.currency)+' · '+tr(labels[o.status]||o.status,o.status))
+   line(when(o.created_at)+' · '+names[o.product]+(o.author_id?' @'+o.author_id:'')+' · '+orderPrice(o)+' · '+tr(labels[o.status]||o.status,o.status))
    if(pending(o))resume(o)
  }
  for(const x of v.files)for(const format of ['csv','html'])button('@'+x.author+' · '+format.toUpperCase()+' · '+when(x.expires),()=>location.assign('/store/download?id='+encodeURIComponent(x.id)+'&format='+format+'&lang='+lang))
@@ -217,11 +220,14 @@ window.shopOpen=async function(mode,retry,selected){
  for(const p of list){
  const order=(v.orders||[]).find(o=>pending(o)&&o.product===p&&(!o.author_id||o.author_id===author))
  const localCurrency=lang==='ru'?'RUB':'EUR'
- if(order&&(order.currency==='XTR'||order.currency===localCurrency))resume(order)
+ const matchingOrder=order&&(order.currency==='XTR'||(order.eur_cents?'EUR':order.currency)===localCurrency)
+ if(matchingOrder){resume(order);continue}
  if(p==='history'&&!(v.count>depth))continue
  if(premium&&p==='watch'&&v.linked)button(tr('Использовать Premium','Use Premium'),async()=>{await call('use',{product:p});await shopOpen('account')})
  if(premium||!v.active.includes(p)||v.plans.some(x=>x.product===p&&(!x.author_id||x.author_id===author)||p==='history'&&x.product==='day'))continue
- const card=v.web.includes(p)&&(!v.webCurrency||v.webCurrency===localCurrency)
+ const converted=lang==='en'
+ const rubQuote=v.rubQuotes?.[p]
+ const card=v.web.includes(p)&&(!v.webCurrency||v.webCurrency===localCurrency)&&(!converted||Number.isSafeInteger(rubQuote)&&rubQuote>0)
  const hasStars=!!v.stars[p]
  if(!card&&!hasStars)continue
  function methods(){
@@ -231,13 +237,14 @@ window.shopOpen=async function(mode,retry,selected){
  if(p==='watch'||p==='premium')line(tr('Уведомления о новых публикациях приходят в Telegram. Проверяем примерно раз в 6 часов.','Get new post alerts in Telegram. We check about every 6 hours.'))
  line(tr('Выберите способ оплаты. Без автопродления.','Choose a payment method. No automatic renewal.'))
  for(const method of ['web','stars']){
- if(method==='web'&&!v.web.includes(p)||method==='stars'&&!v.stars[p])continue
- if(method==='web'&&v.webCurrency&&v.webCurrency!==localCurrency)continue
- const currency=method==='stars'?'XTR':localCurrency
- if(order&&order.currency===currency)continue
- const amountMinor=currency==='EUR'?eurCents[p]:currency==='XTR'?v.stars[p]:terms[p].amountMinor
- const label=names[p]+' · '+money(amountMinor,currency)
- const choice=button((method==='web'?tr('Картой','Card'):'Telegram Stars')+' · '+money(amountMinor,currency),async()=>{
+ if(method==='web'&&!card||method==='stars'&&!hasStars)continue
+ const intl=method==='web'&&converted
+ const currency=method==='stars'?'XTR':'RUB'
+ const amountMinor=intl?rubQuote:currency==='XTR'?v.stars[p]:terms[p].amountMinor
+ const shown=intl?'≈ '+money(eurCents[p],'EUR'):money(amountMinor,currency)
+ const label=names[p]+' · '+shown
+ if(intl)line('Invoice amount: '+(rubQuote/100).toFixed(2)+' RUB. RollyPay converts it to euros at checkout. Check the final amount before paying.')
+ const choice=button((method==='web'?tr('Картой','Card'):'Telegram Stars')+' · '+shown,async()=>{
  track(p,currency,'click')
  try{
  if(order){
@@ -257,22 +264,21 @@ window.shopOpen=async function(mode,retry,selected){
    }
  }
  if((p==='watch'||method==='stars')&&!v.linked)return await connect(label,p,currency)
- const r=await call('buy',{product:p,method,currency,amountMinor:String(amountMinor)})
+ const r=await call('buy',{product:p,method,currency,amountMinor:String(amountMinor),...(intl?{eurCents:String(eurCents[p])}:{})})
  if(r.pending){track(p,currency,'blocked');return shopOpen('account')}
  return pay(r,p,label,currency)
  }catch(err){track(p,currency,'error');throw err}
  })
  if(method==='stars')choice.dataset.stars=p
- if(currency==='EUR')choice.dataset.eur=p
+ if(intl)choice.dataset.eur=p
  }
  line(tr('Код восстановления необязателен. Получите его в «Моих покупках» перед сменой браузера.','Recovery codes are optional. Get one in My purchases before switching browsers.'))
  button(tr('Назад','Back'),()=>shopOpen(mode,retry))
  button(tr('Мои покупки','My purchases'),()=>shopOpen('account'))
  }
- if(order&&(order.currency==='XTR'||order.currency===localCurrency))continue
  if(selected===p){methods();return}
  call('metric',{product:p,event:'view'}).catch(()=>{})
- const price=card?money(localCurrency==='EUR'?eurCents[p]:terms[p].amountMinor,localCurrency):money(v.stars[p],'XTR')
+ const price=card?(converted?'≈ '+money(eurCents[p],'EUR'):money(terms[p].amountMinor,'RUB')):money(v.stars[p],'XTR')
  const title=p==='history'?tr('Открыть историю · 24 ч','Unlock history · 24h'):p==='day'&&mode==='comments'?tr('Все комментарии и профили · 24 ч','All comments and profiles · 24h'):names[p]
  const plan=button(title+' · '+price,()=>{call('metric',{product:p,event:'select'}).catch(()=>{});methods()})
  plan.dataset.plan=p

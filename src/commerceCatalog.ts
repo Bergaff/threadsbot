@@ -1,5 +1,5 @@
 /** Экспериментальный каталог изолирован от старых PLANS. Доступность проверяет store.offers. */
-export const COMMERCE_POLICY_VERSION = "2026-12-21-v4" as const;
+export const COMMERCE_POLICY_VERSION = "2026-12-21-v5" as const;
 export type CommerceProduct = "history" | "day" | "export" | "watch" | "premium";
 export type OfferChannel = "web" | "telegram";
 export interface CommerceTerms {

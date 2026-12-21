@@ -95,12 +95,12 @@ export async function storeAdmin(req: Request, env: Env) {
   const eur = await euroReady(env.DB);
   const funnel = await funnelReport(env.DB).catch(()=>null);
   const funnelHtml = funnel ? `<h2>Путь к оплате за 14 дней</h2>
-  <p>Доля покупателей, у которых после выбора способа оплаты зарегистрирован платёж за тот же тариф в той же валюте. Возвраты показаны отдельно.</p>
+  <p>Доля покупателей, у которых после выбора способа оплаты зарегистрирован платёж за тот же тариф в той же валюте и языковой версии. Возвраты показаны отдельно.</p>
   ${table(funnel[2].results)}
-  <p>Уникальные покупатели на каждом этапе по тарифу и валюте. Переход означает нажатие для открытия кассы или бота. Оплату и выдачу подтверждает сервер.</p>
+  <p>Уникальные покупатели на каждом этапе по тарифу, валюте и языку. Переход означает нажатие для открытия кассы или бота. Оплату и выдачу подтверждает сервер.</p>
   ${table(funnel[0].results)}
   <details open><summary>Действия покупателей · последние 200 записей</summary>
-  <p>Один код на аккаунт сайта. Telegram ID виден после привязки. Одинаковые действия за день объединены, время последнего указано по Москве. Дни учитываются по UTC. Для отказов RollyPay показаны HTTP-код и подсказка по ответу кассы. Номер заказа для поддержки указан ниже. При отказах только в EUR проверьте подключение intl_card.</p>
+  <p>Один код на аккаунт сайта. Telegram ID виден после привязки. Одинаковые действия за день объединены, время последнего указано по Москве. Дни учитываются по UTC. Для отказов RollyPay показаны HTTP-код и подсказка по ответу кассы. Номер заказа для поддержки указан ниже. При отказах только на английской версии проверьте подключение intl_card.</p>
   ${table(funnel[1].results.map(r=>({...r,Этап:stepLabels[String(r.Этап)]||r.Этап})))}</details>` : "<p>Статистика этапов временно недоступна.</p>";
   const starPrices = stars(env);
   const active = await offers(env),
@@ -118,12 +118,12 @@ export async function storeAdmin(req: Request, env: Env) {
       "SELECT count(*) AS subscriptions,count(distinct author) AS authors FROM store_following",
     ),
     env.DB.prepare(
-      "SELECT id AS order_id,substr(owner_id,1,10) AS Посетитель,product AS Тариф,status AS Статус,currency AS Валюта,amount_minor/CASE WHEN currency='XTR' THEN 1 ELSE 100.0 END AS Сумма,CASE currency WHEN 'EUR' THEN 'intl_card' WHEN 'XTR' THEN 'Stars' ELSE 'RollyPay' END AS Метод,datetime(created_at,'+3 hours') AS МСК FROM commerce_orders WHERE status IN ('created','pending','paid','refund_pending','failed') ORDER BY updated_at DESC LIMIT 50",
+      "SELECT id AS order_id,substr(owner_id,1,10) AS Посетитель,product AS Тариф,status AS Статус,currency AS Валюта,amount_minor/CASE WHEN currency='XTR' THEN 1 ELSE 100.0 END AS Сумма,CASE WHEN currency='EUR' OR json_extract(terms_json,'$.method')='intl_card' THEN 'intl_card' WHEN currency='XTR' THEN 'Stars' ELSE 'RollyPay' END AS Метод,datetime(created_at,'+3 hours') AS МСК FROM commerce_orders WHERE status IN ('created','pending','paid','refund_pending','failed') ORDER BY updated_at DESC LIMIT 50",
     ),
   ]);
   return new Response(
     `<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Продажи</title><style>body{font:16px system-ui;max-width:920px;margin:auto;padding:20px;color:#192838}table{border-collapse:collapse;width:100%}td,th{overflow-wrap:anywhere;padding:9px;border-bottom:1px solid #ddd;text-align:left}div{overflow:auto}form{padding:8px}button{padding:6px}</style><a href="/admin">← Админка</a><h1>Продажи</h1><p>Остановка новых продаж сохраняет купленные права.</p>
-${eur ? "<p>Английская версия · EUR · международные карты RollyPay. Проверьте доступность intl_card в кассе.</p>" : '<form method="post"><p>В английской версии до обновления доступна только оплата Stars при её настройке. Обновление D1 (0008) сохранит заказы и включит цены в евро. Сначала проверьте доступность intl_card в кассе.</p><button name="action" value="enable-eur">Обновить D1 и включить EUR</button></form>'}
+${eur ? "<p>Цены на английском указаны ориентировочно в евро. Счёт intl_card создаётся в рублях по курсу Банка России. RollyPay конвертирует его по своему курсу.</p>" : '<form method="post"><p>В английской версии до обновления доступна только оплата Stars при её настройке. Обновление D1 (0008) сохранит заказы и включит цены в евро. Сначала проверьте доступность intl_card в кассе.</p><button name="action" value="enable-eur">Обновить D1 и включить EUR</button></form>'}
 ${Object.values(catalog).filter(item=>item.product!=="export")
   .map(
     (p) =>
@@ -133,7 +133,7 @@ ${Object.values(catalog).filter(item=>item.product!=="export")
       p.product +
       " · " +
       p.amountMinor / 100 +
-      " ₽ " + (eur ? "· €" + (EUR_CENTS[p.product] / 100).toFixed(2) + " " : "") +
+      " ₽ " + (eur ? "· ≈ €" + (EUR_CENTS[p.product] / 100).toFixed(2) + " " : "") +
       (starPrices[p.product] ? "· " + starPrices[p.product] + " Stars " : "") +
       (allowed.includes(p.product)
         ? '<button name="stop" value="' +

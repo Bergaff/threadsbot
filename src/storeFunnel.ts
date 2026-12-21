@@ -34,7 +34,7 @@ export async function funnelReport(db:D1Database) {
       FROM commerce_orders WHERE updated_at>=date('now','-13 days') AND status!='created'
   ) `;
   return withTable(db,()=>db.batch<Record<string,unknown>>([
-    db.prepare(source+`SELECT product AS Тариф,currency AS Валюта,
+    db.prepare(source+`SELECT product AS Тариф,currency AS Валюта,lang AS Язык,
       count(DISTINCT CASE WHEN step='click' THEN owner_id END) AS Нажали,
       count(DISTINCT CASE WHEN step='link' THEN owner_id END) AS Привязка,
       count(DISTINCT CASE WHEN step='linked' THEN owner_id END) AS Привязали,
@@ -44,23 +44,23 @@ export async function funnelReport(db:D1Database) {
       count(DISTINCT CASE WHEN step IN ('paid','fulfilled','refund_pending','refunded') THEN owner_id END) AS Оплатили,
       count(DISTINCT CASE WHEN step='fulfilled' THEN owner_id END) AS Выдано,
       count(DISTINCT CASE WHEN step='refunded' THEN owner_id END) AS Возврат
-      FROM steps GROUP BY product,currency ORDER BY 3 DESC`),
+      FROM steps GROUP BY product,currency,lang ORDER BY 4 DESC`),
     db.prepare(source+`SELECT datetime(s.seen_at,'+3 hours') AS МСК,substr(s.owner_id,1,10) AS Посетитель,
       l.telegram_user_id AS Telegram,s.country AS Страна,s.lang AS Язык,s.product AS Тариф,
       s.currency AS Валюта,s.step AS Этап,s.n AS Раз
       FROM steps s LEFT JOIN commerce_watch_links l ON l.owner_id=s.owner_id
       ORDER BY s.seen_at DESC, s.step='order' LIMIT 200`),
     db.prepare(`WITH clicks AS (
-      SELECT owner_id,product,currency,min(seen_at) AS clicked FROM store_funnel
-      WHERE day>=date('now','-13 days') AND step='click' GROUP BY owner_id,product,currency
+      SELECT owner_id,product,currency,lang,min(seen_at) AS clicked FROM store_funnel
+      WHERE day>=date('now','-13 days') AND step='click' GROUP BY owner_id,product,currency,lang
     ), buyers AS (
       SELECT c.*,EXISTS(SELECT 1 FROM commerce_orders o
         JOIN commerce_payment_charges a ON a.order_id=o.id
         WHERE o.owner_id=c.owner_id AND o.product=c.product AND o.currency=c.currency
-          AND a.confirmed_at>=c.clicked) AS converted FROM clicks c
-    ) SELECT product AS Тариф,currency AS Валюта,count(*) AS Нажали,
+          AND json_extract(o.terms_json,'$.lang')=c.lang AND a.confirmed_at>=c.clicked) AS converted FROM clicks c
+    ) SELECT product AS Тариф,currency AS Валюта,lang AS Язык,count(*) AS Нажали,
       sum(converted) AS Оплатили,round(100.0*avg(converted),1) AS "Конверсия %"
-      FROM buyers GROUP BY product,currency`)
+      FROM buyers GROUP BY product,currency,lang`)
   ]));
 }
 

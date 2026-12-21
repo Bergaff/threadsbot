@@ -96,19 +96,24 @@ check((await s('SELECT COUNT(*) AS n FROM commerce_payment_charges').first()).n=
 check((await rights(db,other.ownerId,'a')).all,'Stars retained')
 check(await adFree(db,other.ownerId),'Premium removes ads')
 const en=await createCommerceSession(db,Date.now())
-const buy=async(currency,amountMinor)=>storeApi(new Request('https://x.test/store/api',{method:'POST',headers:{cookie:commerceSessionCookie(en.sessionToken).split(';')[0],origin:'https://x.test','Content-Type':'application/json'},body:JSON.stringify({action:'buy',product:'day',method:'web',lang:'en',currency,amountMinor})}),config)
+const buy=async(currency,amountMinor,eurCents)=>storeApi(new Request('https://x.test/store/api',{method:'POST',headers:{cookie:commerceSessionCookie(en.sessionToken).split(';')[0],origin:'https://x.test','Content-Type':'application/json'},body:JSON.stringify({action:'buy',product:'day',method:'web',lang:'en',currency,amountMinor,eurCents})}),config)
 check((await buy('RUB','4900')).status===409,'old quote blocked')
 check((await buy('EUR','100')).status===409,'incorrect quote blocked')
-const checkout=await buy('EUR','129')
+const quote=await (await requestShop(en.sessionToken,'status')).json()
+check(quote.rubQuotes.day===12900,'converted quote')
+check((await buy('EUR','129')).status===409,'old EUR page')
+check((await buy('RUB','12900')).status===409,'missing EUR quote')
+check((await buy('RUB','12899','129')).status===409,'changed rate')
+const checkout=await buy('RUB','12900','129')
 check(checkout.ok,'EUR checkout '+await checkout.text())
 const euro=await s("SELECT * FROM commerce_orders WHERE owner_id=?",en.ownerId).first()
-check(euro.currency==='EUR'&&euro.amount_minor===129&&JSON.parse(euro.terms_json).currency==='EUR','order snapshot')
+check(euro.currency==='RUB'&&euro.amount_minor===12900&&JSON.parse(euro.terms_json).eurCents===129&&JSON.parse(euro.terms_json).method==='intl_card','order snapshot')
 const resume=token=>requestShop(token,'checkout',{order:euro.id})
 check((await (await resume(en.sessionToken)).json()).url==='https://pay.test/checkout','resume same checkout')
 check(!(await resume(sessionToken)).ok,'foreign checkout')
-check((await buy('EUR','129')).status===409,'no duplicate')
-const evt={order_id:euro.id,payment_id:'pay-eur',status:'paid',currency:'EUR',amount:'1.29'}
-check(!(await settle(config,{...evt,currency:'RUB'},false)).ok,'currency mismatch')
+check((await buy('RUB','12900','129')).status===409,'no duplicate')
+const evt={order_id:euro.id,payment_id:'pay-eur',status:'paid',currency:'RUB',amount:'129.00'}
+check(!(await settle(config,{...evt,currency:'EUR'},false)).ok,'currency mismatch')
 check(!(await settle(config,{...evt,amount:'1.00'},false)).ok,'price mismatch')
 check(!(await rights(db,en.ownerId,'a')).all,'invalid payments rejected')
 await settle(config,evt,false)
@@ -116,15 +121,17 @@ await settle(config,evt,false)
 check(!(await resume(en.sessionToken)).ok,'paid order closed')
 check((await rights(db,en.ownerId,'a')).all,'access in EUR')
 check(!await adFree(db,en.ownerId),'day pass is not Premium')
-check((await s("SELECT count(*) n FROM commerce_payment_charges WHERE currency='EUR' AND amount_minor=129").first()).n===1,'one charge')
+check((await s("SELECT count(*) n FROM commerce_payment_charges WHERE currency='RUB' AND amount_minor=12900").first()).n===1,'one charge')
 await settle(config,{...evt,status:'refunded'},false)
 await settle(config,evt,false)
 check(!(await rights(db,en.ownerId,'a')).all,'EUR refund replay')
-const problem=await buy('EUR','129')
+const problem=await buy('RUB','12900','129')
 check(problem.status===502&&(await problem.json()).error==='payment_failed','friendly error')
-const retry=await buy('EUR','129')
+const retry=await buy('RUB','12900','129')
 check(retry.status===429&&(await retry.json()).retryAfter>0,'EUR cooldown')
-check((await s("SELECT count(*) n FROM commerce_orders WHERE owner_id=? AND currency='EUR' AND status='failed'",en.ownerId).first()).n===1,'no duplicate failed order')
+check((await s("SELECT count(*) n FROM commerce_orders WHERE owner_id=? AND currency='RUB' AND status='failed'",en.ownerId).first()).n===1,'no duplicate failed order')
+const ruCheckout=await requestShop(en.sessionToken,'buy',{lang:'ru',product:'day',method:'web',currency:'RUB',amountMinor:'4900'})
+check(ruCheckout.ok,'Russian checkout unaffected by failed intl_card')
 const diagnostic=await salesPage()
 check(diagnostic.includes('HTTP 400')&&diagnostic.includes('проверьте валюту')&&!diagnostic.includes('private_data'),'private diagnostic')
 // Full Stars path from a fresh browser session, using only mocked Telegram transport.
@@ -160,7 +167,7 @@ const paidUpdate={message:{...msg,successful_payment:payment}}
 await starUpdate(starEnv,paidUpdate,bot)
 await starUpdate(starEnv,paidUpdate,bot)
 check((await rights(db,starSession.ownerId,'a')).all,'active stars purchase')
-check((await salesPage()).includes('Конверсия %</th></tr><tr><td>day</td><td>XTR</td><td>1</td><td>1</td><td>100</td>'),'deduplicated conversion')
+check((await salesPage()).includes('Конверсия %</th></tr><tr><td>day</td><td>XTR</td><td>en</td><td>1</td><td>1</td><td>100</td>'),'deduplicated conversion')
 await starUpdate(starEnv,{message:{...msg,refunded_payment:payment}},bot)
 await starUpdate(starEnv,paidUpdate,bot)
 check(!(await rights(db,starSession.ownerId,'a')).all,'refunded stars purchase remains revoked')
@@ -199,10 +206,14 @@ const mf = new Miniflare(
     compatibilityDate: "2026-08-15",
     d1Databases: ["DB"],
     outboundService: async request => {
+      if(request.url==="https://www.cbr.ru/scripts/XML_daily.asp"){
+        const date=new Date().toISOString().slice(0,10).split("-").reverse().join(".");
+        return new Response('<ValCurs Date="'+date+'"><Valute ID="R01239"><Nominal>1</Nominal><CharCode>EUR</CharCode><Value>100,0000</Value></Valute></ValCurs>');
+      }
       if (request.method==="GET") {
         assert.match(request.url,/payments[/]pay-eur$/);
         assert.equal(request.headers.get("X-API-Key"),"fake");
-        return Response.json({payment_id:"pay-eur",order_id:checkoutId,amount:"1.29",payment_currency:"EUR",status:"created",pay_url:"https://pay.test/checkout"});
+        return Response.json({payment_id:"pay-eur",order_id:checkoutId,amount:"129.00",payment_currency:"RUB",status:"created",pay_url:"https://pay.test/checkout"});
       }
       const body = await request.json();
       if (request.url==="https://api.telegram.org/bottest/sendInvoice") {
@@ -212,10 +223,15 @@ const mf = new Miniflare(
         assert.match(body.payload,/^xshop_/);
         return Response.json({ok:true,result:{message_id:123}});
       }
+      if(body.amount==='49.00'){
+        assert.equal(body.payment_currency,'RUB');
+        assert.equal(body.payment_method,undefined);
+        return Response.json({payment_id:'pay-ru',pay_url:'https://pay.test/ru'});
+      }
       if(checkoutId)return Response.json({error:"currency intl_card private_data"},{status:400});
       checkoutId=body.order_id;
-      assert.equal(body.amount,"1.29");
-      assert.equal(body.payment_currency,"EUR");
+      assert.equal(body.amount,"129.00");
+      assert.equal(body.payment_currency,"RUB");
       assert.equal(body.payment_method,"intl_card");
       assert.equal(new URL(body.success_redirect_url).searchParams.get("lang"),"en");
       return Response.json({payment_id:"pay-eur",pay_url:"https://pay.test/checkout"});

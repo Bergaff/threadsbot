@@ -1,5 +1,7 @@
 import { nextReadingDay } from "./commerceCatalog";
 import { recordStep } from "./storeFunnel";
+import { getRate,rubMinor } from "./storeFx";
+import { EUR_CENTS } from "./commerceCatalog";
 import { euroReady } from "./storeSchema";
 import { stars } from "./storeStars";
 import { Telegram } from "./telegram";
@@ -501,14 +503,15 @@ export async function storeApi(req: Request, env: Env) {
       author && /^[a-z0-9_][a-z0-9._]{0,29}$/.test(author)
         ? await new Database(env).cache<ProfileData>(author, "web_profile",0,env.WEB_PROFILE_CACHE_MINUTES==="90"?90:undefined)
         : null;
-    const webReady = lang === "ru" || await euroReady(db);
+    const cards=webProducts(env);
+    const fx=lang==="en" && cards.length && await euroReady(db) ? await getRate(now) : null;
     const [used, orders, files, subs, plans] = await db.batch([
       s(
         "SELECT count(*) n FROM store_usage JOIN store_active ON entitlement=id WHERE owner_id=?",
         owner,
       ),
       s(
-        "SELECT id,product,CASE WHEN currency='XTR' AND status IN ('created','pending') AND created_at<=? THEN 'cancelled' ELSE status END AS status,author_id,created_at,amount_minor,currency FROM commerce_orders WHERE owner_id=? ORDER BY status IN ('created','pending') DESC, created_at DESC LIMIT 50",
+        "SELECT id,product,json_extract(terms_json,'$.eurCents') AS eur_cents,CASE WHEN currency='XTR' AND status IN ('created','pending') AND created_at<=? THEN 'cancelled' ELSE status END AS status,author_id,created_at,amount_minor,currency FROM commerce_orders WHERE owner_id=? ORDER BY status IN ('created','pending') DESC, created_at DESC LIMIT 50",
         iso(now-900000),
         owner,
       ),
@@ -531,7 +534,8 @@ export async function storeApi(req: Request, env: Env) {
       linked,
       active,
       stars: stars(env),
-      web: webReady ? webProducts(env) : [],
+      web: lang==="ru" || fx ? cards : [],
+      rubQuotes: fx ? Object.fromEntries(cards.map(p=>[p,rubMinor(p,fx)])) : undefined,
       webCurrency: lang === "en" ? "EUR" : "RUB",
       freeDepth: COMMERCE_POLICY.freePosts,
       resetAt: nextReadingDay(now),
@@ -574,7 +578,7 @@ export async function storeApi(req: Request, env: Env) {
   if (!Object.hasOwn(catalog, p)) return fail("product");
   const euro = action === "buy" && body.method === "web" && lang === "en" && await euroReady(db);
   if (action === "buy" && body.method === "web" && lang === "en" && !euro) return fail("unavailable");
-  const terms = commerceTermsSnapshot(p, euro ? "EUR" : "RUB");
+  const terms = commerceTermsSnapshot(p);
   const bound = terms.authorBound ? author : null;
   const cached = bound
     ? await new Database(env).cache<ProfileData>(author, "web_profile",0,env.WEB_PROFILE_CACHE_MINUTES==="90"?90:undefined)
@@ -655,11 +659,16 @@ export async function storeApi(req: Request, env: Env) {
     return fail("already_active");
   const xtr = body.method === "stars";
   if (!xtr && body.method !== "web") return fail("method");
-  // Old pages do not send a quote. Never change a displayed currency at checkout.
+  // Require both displayed amounts. A stale page must not silently change the invoice.
+  const fx=euro ? await getRate(now) : null;
+  if(euro && !fx)return fail("rate_unavailable",503);
+  const invoiceMinor=fx ? rubMinor(p,fx) : terms.amountMinor;
+  if(euro && (body.currency!=="RUB" || body.eurCents!==String(EUR_CENTS[p]) ||
+    body.amountMinor!==String(invoiceMinor)))return fail("price_changed",409);
   if (!xtr && ((body.currency || "RUB") !== terms.currency ||
-      (body.amountMinor !== undefined && body.amountMinor !== String(terms.amountMinor))))
+      (body.amountMinor !== undefined && body.amountMinor !== String(invoiceMinor))))
     return fail("price_changed", 409);
-  const price = xtr ? stars(env)[p] : terms.amountMinor;
+  const price = xtr ? stars(env)[p] : invoiceMinor;
   if (!price || (!xtr && !webProducts(env).includes(p)))
     return fail("unavailable");
   if (xtr && (body.currency !== "XTR" || body.amountMinor !== String(price)))
@@ -674,7 +683,7 @@ export async function storeApi(req: Request, env: Env) {
   // A failed EUR checkout must not block Stars, RUB or a different product.
   if (euro) {
     const last = await s(`SELECT updated_at FROM commerce_orders
-      WHERE owner_id=? AND product=? AND author_id IS ? AND currency='EUR'
+      WHERE owner_id=? AND product=? AND author_id IS ? AND currency='RUB' AND json_extract(terms_json,'$.method')='intl_card'
         AND status='failed' AND updated_at>?
       ORDER BY updated_at DESC LIMIT 1`,owner,p,bound,iso(now-30000))
       .first<{updated_at:string}>();
@@ -696,6 +705,7 @@ export async function storeApi(req: Request, env: Env) {
     terms.policyVersion,
     JSON.stringify({
       ...terms,
+      ...(fx ? {method:"intl_card",eurCents:EUR_CENTS[p],rateDate:fx.date,rubPerEur10000:fx.units} : {}),
       lang,
       amountMinor: price,
       currency: xtr ? "XTR" : terms.currency,
@@ -740,7 +750,7 @@ export async function storeApi(req: Request, env: Env) {
   back.searchParams.set("lang", lang);
   const result = await createRollyPayment(env, {
     orderId: order,
-    amount: terms.amountMinor / 100,
+    amount: price / 100,
     currency: terms.currency,
     method: euro ? "intl_card" : undefined,
     description: "Threads Viewer " + p,

@@ -50,7 +50,7 @@ it.each(["ru","en"] as const)("shows card and Telegram prices before linking (%s
   modal.showModal=()=>{modal.open=true};
   const items=["history","day","export","watch","premium"];
   const fetch=vi.fn(async()=>({json:async()=>({ok:true,active:items,web:items,plans:[],count:31,linked:false,
-    stars:{history:20,day:30,export:35,watch:60,premium:90},webCurrency:lang==="ru"?"RUB":"EUR",startParameter:"test"})}));
+    stars:{history:20,day:30,export:35,watch:60,premium:90},rubQuotes:{history:10000,day:12900,watch:19900,premium:29900},webCurrency:lang==="ru"?"RUB":"EUR",startParameter:"test"})}));
   new Function("fetch",js.split("</script>")[0])(fetch);
   try {
     await (window as any).shopOpen("prices");
@@ -62,6 +62,10 @@ it.each(["ru","en"] as const)("shows card and Telegram prices before linking (%s
       expect(buttons.some(b=>b.textContent?.endsWith(price))).toBe(true);
     modal.querySelector<HTMLButtonElement>('[data-plan="history"]')!.click();
     expect(modal.textContent).toContain("20 Stars");
+    if(lang==="en"){
+      expect(modal.textContent).toContain("100.00 RUB");
+      expect(modal.textContent).toContain("≈ €1.00");
+    }
     modal.querySelector<HTMLButtonElement>('[data-stars="history"]')!.click();
     await vi.waitFor(()=>expect(modal.querySelector("a")?.href).toBe("https://t.me/threadsreaderbot?start=test"));
     expect(modal.querySelector("input")?.maxLength).toBe(6);
@@ -121,7 +125,7 @@ it.each(["ru","en"] as const)("hides internal profile errors and goes straight t
    const {action}=JSON.parse(String(init.body));
    calls.push(action);
    if(action==="buy")throw Error(internal);
-   return {json:async()=>({ok:true,plans:[],orders:[],active:["day"],linked:true,web:["day"],webCurrency:lang==="ru"?"RUB":"EUR",stars:{day:30}})};
+   return {json:async()=>({ok:true,plans:[],orders:[],active:["day"],linked:true,web:["day"],rubQuotes:{history:10000,day:12900,watch:19900,premium:29900},webCurrency:lang==="ru"?"RUB":"EUR",stars:{day:30}})};
  });
  new Function("fetch","confirm",js.split("</script>")[0])(fetch,confirm);
  try{
@@ -156,7 +160,7 @@ it.each(["en","ru"] as const)("keeps old foreign invoices out of %s prices and c
    if(data.action==="checkout")return {json:async()=>expired?{ok:false,error:"expired_invoice"}:{ok:true,active:true}};
    if(data.action==="buy")return {json:async()=>({ok:true,sent:true})};
    return {json:async()=>({ok:true,plans:[],files:[],subs:[],active:["day","premium"],linked:true,
-     web:["day","premium"],webCurrency:currency,stars:{day:30,premium:90},
+     web:["day","premium"],rubQuotes:{history:10000,day:12900,watch:19900,premium:29900},webCurrency:currency,stars:{day:30,premium:90},
      orders:["day","premium"].map(product=>({id:product,product,status:"pending",currency:en?"RUB":"EUR",amount_minor:en?4900:129}))})};
  });
  new Function("fetch",js.split("</script>")[0])(fetch);
@@ -178,8 +182,9 @@ it.each(["en","ru"] as const)("keeps old foreign invoices out of %s prices and c
    expired=true;
    await open("prices");
    click();
-   await vi.waitFor(()=>expect(calls.find(c=>c.action==="buy")?.currency).toBe(currency));
+   await vi.waitFor(()=>expect(calls.find(c=>c.action==="buy")?.currency).toBe("RUB"));
    expect(calls.filter(c=>c.event==="click")).toHaveLength(2);
+   if(en)expect(calls.find(c=>c.action==="buy")).toMatchObject({amountMinor:"12900",eurCents:"129"});
  }finally{
    delete (window as any).shopOpen;
    delete (window as any).shopInit;
@@ -194,7 +199,7 @@ it("replaces repeated checkout errors with a single Stars suggestion",async()=>{
  const modal=document.querySelector("dialog")!;
  modal.showModal=()=>{modal.open=true};
  const fetch=async(_:string,init:RequestInit)=>({json:async()=>JSON.parse(String(init.body)).action==="buy"
-   ?{ok:false,error:"payment_failed"}:{ok:true,plans:[],active:["day"],web:["day"],webCurrency:"EUR",stars:{day:30}}});
+   ?{ok:false,error:"payment_failed"}:{ok:true,plans:[],active:["day"],web:["day"],rubQuotes:{history:10000,day:12900,watch:19900,premium:29900},webCurrency:"EUR",stars:{day:30}}});
  new Function("fetch",js.split("</script>")[0])(fetch);
  try{
    await (window as any).shopOpen("prices");
@@ -219,7 +224,7 @@ it("counts down to midnight, offers a day pass first and creates no order on pla
  const calls:string[]=[];
  const fetch=async(_:string,init:RequestInit)=>{
    calls.push(JSON.parse(String(init.body)).action);
-   return {json:async()=>({ok:true,plans:[],orders:[],active:["day","premium"],web:["day","premium"],stars:{day:30,premium:90},webCurrency:"RUB"})};
+   return {json:async()=>({ok:true,plans:[],orders:[],active:["day","premium"],web:["day","premium"],stars:{day:30,premium:90},rubQuotes:{history:10000,day:12900,watch:19900,premium:29900},webCurrency:"RUB"})};
  };
  new Function("fetch",js.split("</script>")[0])(fetch);
  try{
@@ -246,7 +251,7 @@ it("temporarily disables just the rejected EUR method and keeps Stars available"
  const modal=document.querySelector("dialog")!;
  modal.showModal=()=>{modal.open=true};
  const fetch=async(_:string,init:RequestInit)=>({json:async()=>JSON.parse(String(init.body)).action==="buy"
-   ?{ok:false,error:"payment_failed",retryAfter:30}:{ok:true,plans:[],active:["day"],web:["day"],webCurrency:"EUR",stars:{day:30}}});
+   ?{ok:false,error:"payment_failed",retryAfter:30}:{ok:true,plans:[],active:["day"],web:["day"],rubQuotes:{history:10000,day:12900,watch:19900,premium:29900},webCurrency:"EUR",stars:{day:30}}});
  new Function("fetch",js.split("</script>")[0])(fetch);
  try{
    await (window as any).shopOpen("prices");
