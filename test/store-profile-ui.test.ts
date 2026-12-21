@@ -62,9 +62,15 @@ it.each(["ru","en"] as const)("shows card and Telegram prices before linking (%s
       expect(buttons.some(b=>b.textContent?.endsWith(price))).toBe(true);
     modal.querySelector<HTMLButtonElement>('[data-plan="history"]')!.click();
     expect(modal.textContent).toContain("20 Stars");
+    if(lang==="ru")expect(modal.querySelector(".store-currency-note")).toBeNull();
     if(lang==="en"){
       expect(modal.textContent).not.toMatch(/100[.,]00|[0-9] RUB|converts it to euros/);
-      expect(modal.textContent).toContain("RollyPay bills in RUB");
+      const note=modal.querySelector('.store-currency-note')!;
+      expect(note.querySelector('strong')?.textContent).toContain("Russian rubles (RUB)");
+      expect(note.textContent).toContain("converted amount before you pay");
+      expect(note.nextElementSibling).toBe(modal.querySelector('[data-eur]'));
+      expect(note.nextElementSibling?.getAttribute("aria-describedby")).toBe(note.id);
+      expect(modal.querySelector('[data-stars]')?.hasAttribute("aria-describedby")).toBe(false);
       expect(modal.querySelector('[data-eur]')?.textContent).toContain("RollyPay");
       expect(modal.textContent).toContain("≈ €1.00");
     }
@@ -285,6 +291,7 @@ it("keeps the English EUR estimate on resumed orders and purchases without showi
      expect(modal.textContent).toContain("Resume payment");
      expect(modal.textContent).toContain("≈ €2.99");
      expect(modal.textContent).toContain("billed in RUB");
+     expect(modal.querySelector(".store-currency-note")?.nextElementSibling?.textContent).toContain("Resume payment");
      expect(modal.textContent).not.toMatch(/293[.,]45|29345|₽/);
    }
  }finally{document.body.replaceChildren();delete (window as any).shopOpen;delete (window as any).shopInit}

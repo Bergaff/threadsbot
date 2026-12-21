@@ -21,6 +21,12 @@ export function storePanel(author: string, lang: string, limited=true) {
 <button class="btn-sharp" onclick="shopOpen('prices')">${lang === "ru" ? "Тарифы" : "Pricing"}</button>
 <button class="btn-sharp" onclick="shopOpen('watch')">${lang === "ru" ? "Следить в Telegram" : "Telegram alerts"}</button>
 <button class="btn-sharp" onclick="shopOpen('account')">${lang === "ru" ? "Мои покупки" : "My purchases"}</button></div>
+<style>
+#store-panel .store-currency-note{margin:12px 0 8px;padding:10px 12px;border-left:3px solid #d4a253;border-radius:6px;background:#392e20;color:#f4deb9;font-size:14px;line-height:1.45;text-align:left}
+#store-panel .store-currency-note strong{display:block;color:#ffce80;margin-bottom:3px}
+html[data-theme="light"] #store-panel .store-currency-note{background:#fbefd9;color:#63441f;border-color:#ad701e}
+html[data-theme="light"] #store-panel .store-currency-note strong{color:#754207}
+</style>
 <dialog id="store-panel" style="margin:auto;width:min(420px,90vw);border:1px solid #8886;border-radius:20px;padding:20px;color:CanvasText;background:Canvas;max-height:85vh;overflow:auto;overflow-wrap:anywhere">
 <button style="float:right;cursor:pointer" onclick="this.parentNode.close()" aria-label="Close">✕</button><h3>Threads Viewer</h3><div id="store-body"></div></dialog>
 <script>
@@ -32,6 +38,17 @@ const premiumCount=v=>v.plans.some(p=>p.product==="premium")
 const when=v=>new Date(v).toLocaleString(lang)
 function money(n,c){return c==='EUR'?'€'+(n/100).toFixed(2):c==='XTR'?n+' Stars':n/100+tr(' ₽',' RUB')}
 function line(txt){const e=document.createElement('p');e.textContent=txt;body.appendChild(e);return e}
+let noteId=0
+function currencyNote(target){
+ const note=document.createElement('div')
+ note.className='store-currency-note'
+ note.id='store-currency-'+(++noteId)
+ const heading=document.createElement('strong')
+ heading.textContent='You’ll pay in Russian rubles (RUB).'
+ note.append(heading,'The euro price is an estimate. RollyPay will show the converted amount before you pay.')
+ target.before(note)
+ target.setAttribute('aria-describedby',note.id)
+}
 class ShopNotice extends Error {}
 function showError(err){
  body.querySelector('[role="alert"]')?.remove()
@@ -152,7 +169,7 @@ window.shopOpen=async function(mode,retry,selected){
      return
    }
    const label=names[o.product]+(o.author_id?' @'+o.author_id:'')+' · '+orderPrice(o)
-   button(tr('Продолжить оплату · ','Resume payment · ')+label,async()=>{
+   const resumeButton=button(tr('Продолжить оплату · ','Resume payment · ')+label,async()=>{
      track(o.product,o.currency,'resume')
      const r=await call('checkout',{order:o.id})
      if(r.closed){
@@ -163,6 +180,7 @@ window.shopOpen=async function(mode,retry,selected){
      }
      pay(r,o.product,label,o.currency)
    })
+   if(lang==='en'&&o.eur_cents&&o.currency==='RUB')currencyNote(resumeButton)
  }
  const pending=o=>o.status==='created'||o.status==='pending'
  if(mode==='account'){
@@ -244,7 +262,6 @@ window.shopOpen=async function(mode,retry,selected){
  const amountMinor=intl?rubQuote:currency==='XTR'?v.stars[p]:terms[p].amountMinor
  const shown=intl?'≈ '+money(eurCents[p],'EUR'):money(amountMinor,currency)
  const label=names[p]+' · '+shown
- if(intl)line('Euro prices are estimates. RollyPay bills in RUB. Check the final amount and available methods at checkout.')
  const choice=button((method==='web'?tr('Картой','RollyPay'):'Telegram Stars')+' · '+shown,async()=>{
  track(p,currency,'click')
  try{
@@ -271,7 +288,7 @@ window.shopOpen=async function(mode,retry,selected){
  }catch(err){track(p,currency,'error');throw err}
  })
  if(method==='stars')choice.dataset.stars=p
- if(intl)choice.dataset.eur=p
+ if(intl){choice.dataset.eur=p;currencyNote(choice)}
  }
  line(tr('Код восстановления необязателен. Получите его в «Моих покупках» перед сменой браузера.','Recovery codes are optional. Get one in My purchases before switching browsers.'))
  button(tr('Назад','Back'),()=>shopOpen(mode,retry))
