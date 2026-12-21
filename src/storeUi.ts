@@ -1,6 +1,6 @@
 import { EUR_CENTS, COMMERCE_POLICY, COMMERCE_CATALOG as catalog } from "./commerceCatalog";
 // All dynamic data in this panel is inserted as text, never HTML.
-export function storePanel(author: string, lang: string) {
+export function storePanel(author: string, lang: string, limited=true) {
   const names =
     lang === "ru"
       ? {
@@ -34,11 +34,15 @@ function money(n,c){return c==='EUR'?'€'+(n/100).toFixed(2):c==='XTR'?n+' Star
 function line(txt){const e=document.createElement('p');e.textContent=txt;body.appendChild(e);return e}
 class ShopNotice extends Error {}
 function showError(err){
- line(err instanceof ShopNotice ? err.message : tr('Ой, что-то пошло не так. Проверьте «Мои покупки» или попробуйте позже.','Oops, something went wrong. Check My purchases or try again later.'))
+ body.querySelector('[role="alert"]')?.remove()
+ const notice=line(err instanceof ShopNotice ? err.message : tr('Ой, что-то пошло не так. Проверьте «Мои покупки» или попробуйте позже.','Oops, something went wrong. Check My purchases or try again later.'))
+ notice.setAttribute('role','alert')
+ notice.scrollIntoView?.({block:'nearest'})
+
 }
 function button(txt,fn){
  const b=document.createElement('button');b.className='btn-sharp';b.style.cssText='display:block;width:100%;margin:8px 0;white-space:normal;height:auto;padding:10px'
- b.textContent=txt;b.onclick=async()=>{b.disabled=true;try{await fn()}catch(err){showError(err)}finally{b.disabled=false}};body.appendChild(b)
+ b.textContent=txt;b.onclick=async()=>{b.disabled=true;body.querySelector('[role="alert"]')?.remove();try{await fn()}catch(err){showError(err)}finally{b.disabled=false}};body.appendChild(b);return b
 }
 function track(product,currency,event){
  if(product&&currency)call('metric',{product,currency,event}).catch(()=>{})
@@ -46,6 +50,10 @@ function track(product,currency,event){
 async function call(action,data={}){
  const r=await fetch('/store/api',{method:'POST',keepalive:action==='metric',headers:{'Content-Type':'application/json'},body:JSON.stringify({author,lang,action,...data})})
  const v=await r.json()
+ if(!v.ok&&v.error==='payment_failed'&&data.method==='web'){
+   const alt=Array.from(body.querySelectorAll('button')).find(b=>b.dataset.stars===data.product)
+   if(alt)throw new ShopNotice(tr('Оплата картой временно недоступна. Выберите Telegram Stars или попробуйте позже.','Card checkout is unavailable. Choose Telegram Stars or try again later.'))
+ }
  if(!v.ok&&action==='checkout'&&['expired_invoice','check_status'].includes(v.error))return {closed:v.error}
  if(!v.ok&&v.error==='pending'&&action==='buy')return {pending:true}
  if(!v.ok)throw new ShopNotice(({price_changed:tr('Цена изменилась. Откройте тарифы заново.','Price changed. Reopen pricing to confirm.'),payment_failed:tr('Не удалось создать счёт. Попробуйте позже.','Could not create the payment. Please try again later.'),short:tr('Пока нет подтверждённых постов сверх ${COMMERCE_POLICY.freePosts}','No confirmed posts beyond ${COMMERCE_POLICY.freePosts}'),refresh_profile:tr('Обновите профиль и повторите','Refresh the profile first'),code:tr('Неверный код или ссылка истекла','Incorrect code or expired link'),pending:tr('Откройте «Мои покупки», чтобы продолжить оплату.','Open My purchases to resume payment.'),check_status:tr('Обновите список покупок.','Refresh your purchases.'),missing_url:tr('Не удалось открыть счёт. Повторите позже или напишите в поддержку /paysupport.','Unable to open checkout. Retry later or contact /paysupport.'),limit:tr('Лимит исчерпан','Limit reached'),already_active:tr('Уже оплачено','Already active')})[v.error]||tr('Действие недоступно. Проверьте покупки.','Unavailable. Check your purchases.'))
@@ -53,6 +61,9 @@ async function call(action,data={}){
 }
 let initializing
 window.shopInit=()=>initializing||(initializing=call('init').then(()=>{sessionStorage.removeItem('storeRecovery')}).catch(e=>{initializing=null;throw e}))
+window.shopRead=count=>{
+ if(${limited}&&count>0&&count<100&&count%${COMMERCE_POLICY.freePosts}===0)window.shopInit().then(()=>call('read',{count:String(count)})).catch(()=>{})
+}
 modal.addEventListener('close',()=>body.replaceChildren())
 window.shopOpen=async function(mode,retry){
  if(!modal.open)modal.showModal()
@@ -67,8 +78,14 @@ window.shopOpen=async function(mode,retry){
    line(code).style.userSelect='all'
    button(tr('Закрыть код','Hide code'),()=>shopOpen('account'))
  }
- if(mode==='comments')line(tr('Бесплатно доступны 3 ветки за 24 часа. Уже открытые можно читать повторно.','Read 3 threads free every 24 hours. Previously opened threads remain available.'))
- if(mode==='history')line(tr('Бесплатные ${COMMERCE_POLICY.freePosts} постов прочитаны. История открывает до 100 доступных публикаций этого автора.','You reached ${COMMERCE_POLICY.freePosts} free posts. History unlocks up to 100 available posts by this author.'))
+ const depth=v.freeDepth||${COMMERCE_POLICY.freePosts}
+ if(mode==='comments')line(tr('Бесплатно доступны 3 ветки в день. Повторное чтение в тот же день бесплатно.','Read 3 threads per day. Reopening them on the same day is free.'))
+ if(mode==='history'){
+   line(tr('Сегодня бесплатно доступны первые '+depth+' постов этого автора. Сразу открыть до 100 можно по тарифу «История».','Today you can read the first '+depth+' posts by this author for free. Unlock up to 100 now with History.'))
+   retry=v.resetAt||retry
+   if(retry)window.historyRetryAt=retry
+ }
+ if(${limited}&&mode==='prices')line(tr('До 30 дополнительных постов каждого автора в день. Сброс в 00:00 по Минску и Москве.','Up to 30 additional posts per author each day. Limits reset at midnight UTC+3.'))
  if(retry)line(tr('Лимит обновится ','Limit resets ')+when(retry))
  const premium=v.plans.some(p=>p.product==='premium')
  function pay(r,p,label,currency){
@@ -159,13 +176,13 @@ window.shopOpen=async function(mode,retry){
  if(!v.linked&&(sessionStorage.getItem(key)||premium&&['prices','watch'].includes(mode)))button(tr('Подключить Telegram','Connect Telegram'),()=>connect('Telegram'))
  line(tr('Разовая оплата, без автопродления.','One-time payment. No automatic renewal.'))
  if(lang==='en'&&!v.web.length)line('Card payments are currently unavailable.')
- if(mode==='prices'&&v.count<=${COMMERCE_POLICY.freePosts})line(tr('История доступна, когда найдено больше ${COMMERCE_POLICY.freePosts} постов.','History becomes available once more than ${COMMERCE_POLICY.freePosts} posts are found.'))
+ if(mode==='prices'&&v.count<=depth)line(tr('История доступна, когда найдено больше '+depth+' постов.','History becomes available once more than '+depth+' posts are found.'))
  const list=mode==='prices'?['history','day','premium','watch']:mode==='history'?['history','day','premium']:mode==='comments'?['day','premium']:[mode]
  for(const p of list){
  const order=(v.orders||[]).find(o=>pending(o)&&o.product===p&&(!o.author_id||o.author_id===author))
  const localCurrency=lang==='ru'?'RUB':'EUR'
  if(order&&(order.currency==='XTR'||order.currency===localCurrency))resume(order)
- if(p==='history'&&!(v.count>${COMMERCE_POLICY.freePosts}))continue
+ if(p==='history'&&!(v.count>depth))continue
  if(premium&&p==='watch'&&v.linked)button(tr('Использовать Premium','Use Premium'),async()=>{await call('use',{product:p});await shopOpen('account')})
  if(premium||!v.active.includes(p)||v.plans.some(x=>x.product===p&&(!x.author_id||x.author_id===author)||p==='history'&&x.product==='day'))continue
  call('metric',{product:p,event:'view'}).catch(()=>{})
@@ -176,7 +193,7 @@ window.shopOpen=async function(mode,retry){
  if(order&&order.currency===currency)continue
  const amountMinor=currency==='EUR'?eurCents[p]:currency==='XTR'?v.stars[p]:terms[p].amountMinor
  const label=names[p]+' · '+money(amountMinor,currency)
- button(label,async()=>{
+ const choice=button(label,async()=>{
  track(p,currency,'click')
  try{
  if(order){
@@ -201,6 +218,7 @@ window.shopOpen=async function(mode,retry){
  return pay(r,p,label,currency)
  }catch(err){track(p,currency,'error');throw err}
  })
+ if(method==='stars')choice.dataset.stars=p
  }
  }
  line(tr('Код восстановления необязателен. Получить его можно в «Моих покупках» до смены браузера или очистки cookies.','Recovery codes are optional. Get one in My purchases before switching browsers or clearing cookies.'))

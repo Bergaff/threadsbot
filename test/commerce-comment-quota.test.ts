@@ -29,7 +29,7 @@ print(json.dumps({'row':dict(row) if row else None,'changes':c.total_changes}))
   return fake as unknown as D1Database;
 }
 describe("атомарная модель бесплатных веток",()=>{
-  it("не тратит повторную ветку, освобождает ошибки и сбрасывает окно с момента успеха",async()=>{
+  it("не тратит повторную ветку, освобождает ошибки и освобождает место на следующий день",async()=>{
     const db=fixture(),now=1_000_000;
     expect(await reserveCommentBranch(db,"owner","Post_A","t1",now)).toEqual({kind:"reserved"});
     expect(await reserveCommentBranch(db,"owner","Post_A","t2",now)).toEqual({kind:"pending"});
@@ -74,4 +74,14 @@ finally: os.unlink(path)
   it("не принимает индекс вместо кода поста",async()=>{
     await expect(reserveCommentBranch(fixture(),"owner","1234","token",1000)).rejects.toThrow();
   });
+});
+
+it("releases all three branches at midnight UTC+3",async()=>{
+ const db=fixture(),start=Date.parse("2026-12-21T20:59:00Z");
+ for(const post of ["Post_A","Post_B","Post_C"]){
+   await reserveCommentBranch(db,"user",post,post,start);
+   await confirmCommentBranch(db,"user",post,post,start+100);
+ }
+ expect(await reserveCommentBranch(db,"user","Post_D","d",start+59999)).toEqual({kind:"limit",retryAt:start+60000});
+ expect(await reserveCommentBranch(db,"user","Post_D","d",start+60000)).toEqual({kind:"reserved"});
 });

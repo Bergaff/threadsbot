@@ -1,0 +1,4 @@
+CREATE TABLE IF NOT EXISTS store_reading(
+  owner TEXT NOT NULL, author TEXT NOT NULL, depth INTEGER NOT NULL, day INTEGER NOT NULL,
+  PRIMARY KEY(owner,author)
+) WITHOUT ROWID;

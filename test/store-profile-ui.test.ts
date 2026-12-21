@@ -177,3 +177,24 @@ it.each(["en","ru"] as const)("keeps old foreign invoices out of %s prices and c
    document.body.replaceChildren();
  }
 });
+
+it("replaces repeated checkout errors with a single Stars suggestion",async()=>{
+ const {storePanel}=await import("../src/storeUi");
+ const [markup,js]=storePanel("author","en").split("<script>");
+ document.body.innerHTML=markup;
+ const modal=document.querySelector("dialog")!;
+ modal.showModal=()=>{modal.open=true};
+ const fetch=async(_:string,init:RequestInit)=>({json:async()=>JSON.parse(String(init.body)).action==="buy"
+   ?{ok:false,error:"payment_failed"}:{ok:true,plans:[],active:["day"],web:["day"],webCurrency:"EUR",stars:{day:30}}});
+ new Function("fetch",js.split("</script>")[0])(fetch);
+ try{
+   await (window as any).shopOpen("prices");
+   const card=Array.from(modal.querySelectorAll("button")).find(b=>b.textContent?.endsWith("€1.29"))!;
+   for(let i=0;i<3;i++){
+     card.click();
+     await vi.waitFor(()=>expect(card.disabled).toBe(false));
+   }
+   expect(modal.querySelectorAll('[role="alert"]')).toHaveLength(1);
+   expect(modal.querySelector('[role="alert"]')?.textContent).toContain('Telegram Stars');
+ }finally{document.body.replaceChildren();delete (window as any).shopOpen;delete (window as any).shopInit}
+});

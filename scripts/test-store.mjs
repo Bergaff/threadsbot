@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 const source = `
 import {settle,activate,rights,limitedComments,storeApi,account,snapshot} from './src/store'
 import {createCommerceSession,recoverCommerceSession,commerceSessionCookie} from './src/commerceSession'
+import {freeDepth,completePage} from './src/storeReading'
 import {commerceTermsSnapshot} from './src/commerceCatalog'
 import {watchBot,runStore} from './src/storeWatch'
 import {starUpdate} from './src/storeStars'
@@ -13,6 +14,20 @@ export default {async fetch(request,env){
 const check=(v,name)=>{if(!v)throw Error(name)}
 const db=env.DB,s=(q,...a)=>db.prepare(q).bind(...a)
 const {ownerId:user,sessionToken}=await createCommerceSession(db,Date.now())
+const midnight=Date.parse('2026-12-21T21:00:00Z')
+await db.prepare("DROP TABLE IF EXISTS store_reading").run()
+const depth=(t,a='author')=>freeDepth(db,user,a,t)
+check(await depth(midnight-1)===30,'first page')
+await completePage(db,user,'author',30,midnight-1)
+check(await depth(midnight-1)===30&&await depth(midnight)===60,'midnight')
+check(await depth(midnight+86400000*10)===60,'no idle accumulation')
+check(await depth(midnight,'another')===30,'separate profile')
+await completePage(db,user,'author',60,midnight)
+await completePage(db,user,'author',90,midnight+1)
+check(await depth(midnight+1)===60,'one page per day')
+check(await depth(midnight+86400000)===90,'third page')
+await completePage(db,user,'author',90,midnight+86400000)
+check(await depth(midnight+2*86400000)===100,'max depth')
 const cookie=commerceSessionCookie(sessionToken).split(';')[0]
 const req=(code)=>new Request('https://x.test/api/comments/a/1?code='+code,{headers:{cookie}})
 const api=async (action,product,author)=>storeApi(new Request('https://x.test/store/api',{method:'POST',headers:{cookie,origin:'https://x.test','Content-Type':'application/json'},body:JSON.stringify({action,product,author})}),env)
@@ -117,6 +132,10 @@ check((await s("SELECT count(*) n FROM commerce_payment_charges WHERE currency='
 await settle(config,{...evt,status:'refunded'},false)
 await settle(config,evt,false)
 check(!(await rights(db,en.ownerId,'a')).all,'EUR refund replay')
+const problem=await buy('EUR','129')
+check(problem.status===502&&(await problem.json()).error==='payment_failed','friendly error')
+const diagnostic=await salesPage()
+check(diagnostic.includes('HTTP 400')&&diagnostic.includes('проверьте валюту')&&!diagnostic.includes('private_data'),'private diagnostic')
 // Full Stars path from a fresh browser session, using only mocked Telegram transport.
 const starEnv={...config,TELEGRAM_TOKEN:"test",WEBHOOK_SECRET:"test"}
 const starSession=await createCommerceSession(db,Date.now())
@@ -201,6 +220,7 @@ const mf = new Miniflare(
         assert.match(body.payload,/^xshop_/);
         return Response.json({ok:true,result:{message_id:123}});
       }
+      if(checkoutId)return Response.json({error:"currency intl_card private_data"},{status:400});
       checkoutId=body.order_id;
       assert.equal(body.amount,"1.29");
       assert.equal(body.payment_currency,"EUR");

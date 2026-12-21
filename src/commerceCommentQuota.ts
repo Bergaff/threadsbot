@@ -1,4 +1,4 @@
-import { COMMERCE_POLICY } from "./commerceCatalog";
+import { COMMERCE_POLICY, nextReadingDay } from "./commerceCatalog";
 
 /** Атомарная квота для веб-API. Владелец, права и код поста должны быть проверены вызывающим кодом. */
 export type QuotaReservation = {kind:"reserved"} | {kind:"opened"} | {kind:"pending"} | {kind:"limit"; retryAt:number | null};
@@ -15,7 +15,7 @@ export const RESERVE_COMMENT_SQL = `INSERT INTO commerce_comment_branches(owner_
 /** Одна SQL-команда проверяет лимит и занимает место, поэтому независимые Worker не могут занять четвёртое. */
 export async function reserveCommentBranch(db:D1Database,owner:string,postId:string,token:string,now:number):Promise<QuotaReservation> {
   assertInputs(owner,postId,token,now);
-  const row=await db.prepare(RESERVE_COMMENT_SQL).bind(owner,postId,token,now+PENDING_MS,owner,now,COMMERCE_POLICY.freeCommentBranches,now).first<{state:string}>();
+  const row=await db.prepare(RESERVE_COMMENT_SQL).bind(owner,postId,token,Math.min(now+PENDING_MS,nextReadingDay(now)),owner,now,COMMERCE_POLICY.freeCommentBranches,now).first<{state:string}>();
   if (row) return {kind:"reserved"};
   const existing=await db.prepare("SELECT state FROM commerce_comment_branches WHERE owner_id=? AND post_id=? AND expires_at_ms>?")
     .bind(owner,postId,now).first<{state:"pending"|"opened"}>();
@@ -24,12 +24,12 @@ export async function reserveCommentBranch(db:D1Database,owner:string,postId:str
     .bind(owner,now).first<{retry_at:number|null}>();
   return {kind:"limit",retryAt:first?.retry_at ?? null};
 }
-/** Успешная непустая ветка; владелец резервирования один, время идёт от успеха. */
+/** Успешная непустая ветка; владелец резервирования один, сброс в 00:00 UTC+3. */
 export async function confirmCommentBranch(db:D1Database,owner:string,postId:string,token:string,now:number):Promise<boolean> {
   assertInputs(owner,postId,token,now);
   const r=await db.prepare(`UPDATE commerce_comment_branches SET state='opened',reservation_id=NULL,expires_at_ms=?
     WHERE owner_id=? AND post_id=? AND state='pending' AND reservation_id=? AND expires_at_ms>?`)
-    .bind(now+COMMERCE_POLICY.commentWindowSeconds*1000,owner,postId,token,now).run();
+    .bind(nextReadingDay(now),owner,postId,token,now).run();
   return Number(r.meta?.changes || 0)===1;
 }
 /** Ошибки и пустые ответы освобождают только принадлежащую этому сбору бронь. */

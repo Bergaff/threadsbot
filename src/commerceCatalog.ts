@@ -26,9 +26,12 @@ export const COMMERCE_POLICY = Object.freeze({
   snapshotRetentionSeconds: DAY,
   sessionLifetimeSeconds: 365*DAY,
 });
+const offsetMs=3*3600_000;
+export const readingDay=(now:number)=>Math.floor((now+offsetMs)/86400_000);
+export const nextReadingDay=(now:number)=>(readingDay(now)+1)*86400_000-offsetMs;
 // Read one extra post to distinguish an actual paywall from a short profile.
-export function profileFetchTarget(have: number, cached: number, limited: boolean, step: number, max: number) {
-  return Math.min(limited ? COMMERCE_POLICY.freePosts + 1 : max, Math.max(have, cached) + step);
+export function profileFetchTarget(have: number, cached: number, limited: boolean, step: number, max: number, depth:number=COMMERCE_POLICY.freePosts) {
+  return Math.min(limited ? Math.min(max,depth+1) : max, Math.max(have, cached) + step);
 }
 export const COMMERCE_CATALOG: Readonly<Record<CommerceProduct, Readonly<CommerceTerms>>> = Object.freeze({
   history: Object.freeze({product:"history",amountMinor:2900,currency:"RUB",durationSeconds:DAY,maxPosts:100,authorBound:true,exportCount:0,watchSlots:0,commentsUnlimited:false,autoRenew:false}),

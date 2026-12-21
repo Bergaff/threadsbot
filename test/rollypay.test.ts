@@ -240,3 +240,11 @@ describe("RollyPay: вебхук", () => {
     expect(html).toContain("100.00 ₽");
   });
 });
+
+it("classifies payment errors without exposing provider data",async()=>{
+ const {rollyFailure}=await import("../src/rollypay");
+ const hint=rollyFailure({ok:false,status:400,error:"payment currency intl_card secret_hidden"});
+ expect(hint).toContain("HTTP 400");
+ expect(hint).toContain("валюту");
+ expect(hint).not.toContain("secret_hidden");
+});

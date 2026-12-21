@@ -1,6 +1,7 @@
 import {starUpdate} from "./storeStars";
 import {account, storeApi, rights, limitedComments, offers, json as storeJson} from "./store";
-import { COMMERCE_POLICY, profileFetchTarget } from "./commerceCatalog";
+import { freeDepth } from "./storeReading";
+import { COMMERCE_POLICY, profileFetchTarget, nextReadingDay } from "./commerceCatalog";
 import {runStore, cleanStore} from "./storeWatch";
 import {isolateStoreRequest} from "./cache";
 import { makeRequestMetric, writeRequestMetric, markJoined, markHttpFirst, markCommentRepeat } from "./experimentMetrics";
@@ -200,7 +201,7 @@ async function staleProfile(db: Database, username: string): Promise<ProfileData
   }
 }
 
-const limitedProfiles=new WeakSet<Request>();
+const limitedProfiles=new WeakMap<Request,number>();
 async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const reqStart = Date.now();
     const url = new URL(request.url);
@@ -1004,7 +1005,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       // скрапер глубже (N + 20) и объединяем результат с кешем.
       // ==========================================
       if (url.searchParams.get("more") === "1") {
-        const have = Math.max(0, Math.min(limitedProfiles.has(request)?COMMERCE_POLICY.freePosts:MORE_POSTS_MAX, parseInt(url.searchParams.get("have") || "0", 10) || 0));
+        const have = Math.max(0, Math.min(limitedProfiles.get(request)??MORE_POSTS_MAX, parseInt(url.searchParams.get("have") || "0", 10) || 0));
         const noStore = { "cache-control": "no-store" };
         const cachedRaw = await db.cache<any>(username, "web_profile", 0, webProfileTtl);
         const cachedOk = cachedRaw && !cachedRaw.notFound && cachedRaw.status !== "user_not_found" ? cachedRaw : null;
@@ -1043,7 +1044,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           }
         }
 
-        const target = profileFetchTarget(have, basePosts.length, limitedProfiles.has(request), MORE_POSTS_STEP, MORE_POSTS_MAX);
+        const target = profileFetchTarget(have, basePosts.length, limitedProfiles.has(request), MORE_POSTS_STEP, MORE_POSTS_MAX, limitedProfiles.get(request));
         const flightKey = `${username}#more${target}`;
         if (inFlightProfileFetches.has(flightKey)) markJoined(request, env.EXPERIMENT_REQUEST_METRICS === "1");
         try {
@@ -1069,7 +1070,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           const freshPosts = (fresh.data.posts || []).filter((p: any) => !p.author || String(p.author).toLowerCase().replace(/^@/,"") === username);
           const merged = mergePostLists(basePosts, freshPosts).slice(0,MORE_POSTS_MAX);
           const added = merged.length - basePosts.length;
-          const visibleCount = limitedProfiles.has(request) ? Math.min(COMMERCE_POLICY.freePosts,merged.length) : merged.length;
+          const visibleCount = Math.min(limitedProfiles.get(request)??MORE_POSTS_MAX,merged.length);
           const shownNew = Math.max(0, visibleCount - have);
           const reachedEnd = fresh.data.endReached === true;
           const toCache: any = {
@@ -1604,15 +1605,17 @@ export default {
       response=await limitedComments(request,env,load)
     }else if(gate && profileApi && (await offers(env)).some(p=>p==="history"||p==="day"||p==="premium")){
       const name=decodeURIComponent(path.slice("/api/profile/".length)).replace(/^@/,"").toLowerCase()
-      const allowed=await legacy()||(await rights(env.DB,await account(request,env.DB),name)).history
-      if(!allowed)limitedProfiles.add(request);
+      const owner=await account(request,env.DB)
+      const allowed=await legacy()||(await rights(env.DB,owner,name)).history
+      const depth=allowed?MORE_POSTS_MAX:await freeDepth(env.DB,owner,name,startedAt)
+      if(!allowed)limitedProfiles.set(request,depth);
       const result=await load()
       if(!allowed && result.ok){
         const body=await result.json<any>()
-        if(body.posts?.length>COMMERCE_POLICY.freePosts){
+        if(body.posts?.length>depth && depth<MORE_POSTS_MAX){
           const q=new URL(request.url).searchParams;
-          if(q.get("more")==="1" && Number(q.get("have"))>=COMMERCE_POLICY.freePosts) return storeJson({ok:false,offer:"history"},402)
-          body.posts=body.posts.slice(0,COMMERCE_POLICY.freePosts);body.hasMore=true;body.endReached=false;body.historyAvailable=true
+          if(q.get("more")==="1" && Number(q.get("have"))>=depth) return storeJson({ok:false,offer:"history"},402)
+          body.retryAt=nextReadingDay(startedAt);body.posts=body.posts.slice(0,depth);body.hasMore=true;body.endReached=false;body.historyAvailable=true
         }
         response=storeJson(body)
       }else response=result

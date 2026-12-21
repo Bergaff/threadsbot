@@ -272,3 +272,23 @@ export async function lookupRollyPayment(env: Env, paymentId: string) {
   }
   return null;
 }
+
+// Never persist provider response bodies, checkout tokens or API credentials.
+export function rollyFailure(result:RollyCreateResult|null) {
+  const status=result?.status || 0;
+  const message=result?.error || "";
+  const reason = !status ? "нет ответа от API"
+    : status === 401 ? "авторизация API или nonce"
+    : status === 403 ? "доступ запрещён, проверьте права кассы"
+    : status === 409 ? "конфликт заказа или nonce"
+    : status === 429 ? "лимит запросов"
+    : status >= 500 ? "ошибка сервиса кассы"
+    : status >= 200 && status < 300 ? "нет номера платежа или корректной ссылки"
+    : /terminal|терминал|касс[аыу]/i.test(message) ? "проверьте ID кассы и ключ"
+    : /payment cap|лимит платеж/i.test(message) ? "лимит платежей кассы"
+    : /amount|сумм|minimum/i.test(message) ? "проверьте сумму и минимум кассы"
+    : /currency|валют|intl_card|payment.method|способ оплат/i.test(message) ? "проверьте валюту и доступность способа оплаты"
+    : /redirect|url/i.test(message) ? "проверьте адрес возврата"
+    : "запрос отклонён, проверьте настройки кассы";
+  return "RollyPay · " + (status ? "HTTP "+status+" · " : "") + reason;
+}

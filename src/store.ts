@@ -1,3 +1,5 @@
+import { completePage,freeDepth } from "./storeReading";
+import { nextReadingDay } from "./commerceCatalog";
 import { recordStep } from "./storeFunnel";
 import { euroReady } from "./storeSchema";
 import { stars } from "./storeStars";
@@ -30,6 +32,7 @@ import {
 import {
   createRollyPayment,
   lookupRollyPayment,
+  rollyFailure,
   rollypayConfigured,
   rollypayTestMode,
   type RollyEvent,
@@ -436,7 +439,16 @@ export async function storeApi(req: Request, env: Env) {
   if (action==="metric" && body.currency && Object.hasOwn(catalog,product) &&
       ["click","link","linked","resume","redirect","blocked","error"].includes(body.event) &&
       ["RUB","EUR","XTR"].includes(body.currency)) {
-    await recordStep(db,owner,product,body.currency,body.event,lang,req.cf?.country || "--");
+    await recordStep(db,owner,product,body.currency,body.event,lang,String(req.cf?.country || "--"));
+    return json({ok:true});
+  }
+  if (action==="read" && env.STORE_LIMITS==="1" && /^[a-z0-9_][a-z0-9._]{0,29}$/.test(author)) {
+    const depth=await freeDepth(db,owner,author,now);
+    if (Number(body.count)===depth && depth<100) {
+      const cached=await new Database(env).cache<ProfileData>(author,"web_profile",0,env.WEB_PROFILE_CACHE_MINUTES==="90"?90:undefined);
+      if (cached?.posts?.length && cached.posts.length>=depth && !(await rights(db,owner,author)).history)
+        await completePage(db,owner,author,depth,now);
+    }
     return json({ok:true});
   }
   const linked = !!(await s(
@@ -497,7 +509,7 @@ export async function storeApi(req: Request, env: Env) {
   if (action === "status") {
     const preview =
       author && /^[a-z0-9_][a-z0-9._]{0,29}$/.test(author)
-        ? await new Database(env).cache<ProfileData>(author, "web_profile")
+        ? await new Database(env).cache<ProfileData>(author, "web_profile",0,env.WEB_PROFILE_CACHE_MINUTES==="90"?90:undefined)
         : null;
     const webReady = lang === "ru" || await euroReady(db);
     const [used, orders, files, subs, plans] = await db.batch([
@@ -531,6 +543,8 @@ export async function storeApi(req: Request, env: Env) {
       stars: stars(env),
       web: webReady ? webProducts(env) : [],
       webCurrency: lang === "en" ? "EUR" : "RUB",
+      freeDepth: env.STORE_LIMITS==="1" ? await freeDepth(db,owner,author,now) : COMMERCE_POLICY.freePosts,
+      resetAt: nextReadingDay(now),
       exportsUsed: (used.results[0] as { n: number }).n,
       count: snapshot(author, preview?.posts || []).length,
       orders: orders.results,
@@ -573,7 +587,7 @@ export async function storeApi(req: Request, env: Env) {
   const terms = commerceTermsSnapshot(p, euro ? "EUR" : "RUB");
   const bound = terms.authorBound ? author : null;
   const cached = bound
-    ? await new Database(env).cache<ProfileData>(author, "web_profile")
+    ? await new Database(env).cache<ProfileData>(author, "web_profile",0,env.WEB_PROFILE_CACHE_MINUTES==="90"?90:undefined)
     : null;
   const posts = bound ? snapshot(author, cached?.posts || []) : [];
   if (
@@ -639,7 +653,7 @@ export async function storeApi(req: Request, env: Env) {
     (p === "history" && (await rights(db, owner, author)).history)
   )
     return fail("already_active");
-  if (p === "history" && posts.length <= COMMERCE_POLICY.freePosts) return fail("short");
+  if (p === "history" && posts.length <= (await freeDepth(db,owner,author,now))) return fail("short");
   if (
     p === "watch" &&
     (await s(
@@ -742,6 +756,7 @@ export async function storeApi(req: Request, env: Env) {
       "UPDATE commerce_orders SET status='failed' WHERE id=? AND status='created'",
       order,
     ).run();
+    await recordStep(db,owner,p,terms.currency,rollyFailure(result),lang,String(req.cf?.country || "--"));
     return fail("payment_failed", 502);
   }
   await db.batch([
