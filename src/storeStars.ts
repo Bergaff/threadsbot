@@ -1,3 +1,4 @@
+import { recordStep } from "./storeFunnel";
 import type { Env } from "./config";
 import type { TelegramUpdate, Telegram } from "./telegram";
 import {
@@ -47,6 +48,7 @@ export async function starUpdate(
     `SELECT o.*,l.telegram_user_id FROM commerce_orders o JOIN commerce_watch_links l ON l.owner_id=o.owner_id WHERE o.id=? AND o.currency='XTR'`,
     order,
   ).first<{
+    owner_id: string;
     telegram_user_id: number;
     product: CommerceProduct;
     amount_minor: number;
@@ -72,6 +74,8 @@ export async function starUpdate(
       row.status === "pending" &&
       Date.now() - Date.parse(row.created_at) < 900000;
     await tg.answerPreCheckoutQuery(pre.id, !!allow);
+    if (allow && row) await recordStep(db,row.owner_id,row.product,"XTR","precheck",
+      JSON.parse(row.terms_json).lang==="en"?"en":"ru","");
     return true;
   }
   const charge = (paid || refund)?.telegram_payment_charge_id;

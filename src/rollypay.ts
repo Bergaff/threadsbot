@@ -265,7 +265,7 @@ export async function lookupRollyPayment(env: Env, paymentId: string) {
       });
       if (response.ok) return await response.json<{
         payment_id:string; order_id:string; amount:string; payment_currency:string;
-        status:string; pay_url?:string;
+        status:string; pay_url?:string; expires_at?:string;
       }>();
       if (response.status < 500 && response.status !== 404) break;
     } catch { /* try the alternate API endpoint */ }

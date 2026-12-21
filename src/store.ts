@@ -1,3 +1,4 @@
+import { recordStep } from "./storeFunnel";
 import { euroReady } from "./storeSchema";
 import { stars } from "./storeStars";
 import { Telegram } from "./telegram";
@@ -432,6 +433,12 @@ export async function storeApi(req: Request, env: Env) {
   }
   if (!owner) return fail("session_required", 401);
   const s = (q: string, ...args: unknown[]) => db.prepare(q).bind(...args);
+  if (action==="metric" && body.currency && Object.hasOwn(catalog,product) &&
+      ["click","link","linked","resume","redirect","blocked","error"].includes(body.event) &&
+      ["RUB","EUR","XTR"].includes(body.currency)) {
+    await recordStep(db,owner,product,body.currency,body.event,lang,req.cf?.country || "--");
+    return json({ok:true});
+  }
   const linked = !!(await s(
     "SELECT 1 FROM commerce_watch_links WHERE owner_id=?",
     owner,
@@ -482,6 +489,7 @@ export async function storeApi(req: Request, env: Env) {
       return fail("expired_invoice",409);
     }
     if (bill.status !== "created") return fail("check_status",409);
+    if (body.checkOnly==="1") return json({ok:true,active:true,expires:bill.expires_at});
     if (!bill.pay_url?.startsWith("https://")) return fail("missing_url",409);
     return json({ok:true,url:bill.pay_url});
   }

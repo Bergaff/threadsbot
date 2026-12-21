@@ -135,3 +135,45 @@ it.each(["ru","en"] as const)("hides internal profile errors and goes straight t
    document.body.replaceChildren();
  }
 });
+
+it.each(["en","ru"] as const)("keeps old foreign invoices out of %s prices and checks expiry before buying",async lang=>{
+ const {storePanel}=await import("../src/storeUi");
+ const [markup,js]=storePanel("author",lang).split("<script>");
+ document.body.innerHTML=markup;
+ const modal=document.querySelector("dialog")!;
+ modal.showModal=()=>{modal.open=true};
+ const en=lang==="en", currency=en?"EUR":"RUB";
+ const calls:any[]=[];
+ let expired=false;
+ const fetch=vi.fn(async(_:string,init:RequestInit)=>{
+   const data=JSON.parse(String(init.body));
+   calls.push(data);
+   if(data.action==="checkout")return {json:async()=>expired?{ok:false,error:"expired_invoice"}:{ok:true,active:true}};
+   if(data.action==="buy")return {json:async()=>({ok:true,sent:true})};
+   return {json:async()=>({ok:true,plans:[],files:[],subs:[],active:["day","premium"],linked:true,
+     web:["day","premium"],webCurrency:currency,stars:{day:30,premium:90},
+     orders:["day","premium"].map(product=>({id:product,product,status:"pending",currency:en?"RUB":"EUR",amount_minor:en?4900:129}))})};
+ });
+ new Function("fetch",js.split("</script>")[0])(fetch);
+ try{
+   const open=(window as any).shopOpen;
+   const click=()=>Array.from(modal.querySelectorAll("button")).find(b=>b.textContent?.endsWith(en?"€1.29":"49 ₽"))!.click();
+   await open("prices");
+   expect(modal.textContent).not.toMatch(en?/RUB|₽/:/€/);
+   for(const price of ["30 Stars","90 Stars",en?"€2.99":"149 ₽"])expect(modal.textContent).toContain(price);
+   click();
+   await vi.waitFor(()=>expect(calls.some(c=>c.event==="blocked")).toBe(true));
+   expect(calls.some(c=>c.action==="buy")).toBe(false);
+   await open("account");
+   expect(modal.textContent).toContain(en?"49 RUB":"€1.29");
+   expired=true;
+   await open("prices");
+   click();
+   await vi.waitFor(()=>expect(calls.find(c=>c.action==="buy")?.currency).toBe(currency));
+   expect(calls.filter(c=>c.event==="click")).toHaveLength(2);
+ }finally{
+   delete (window as any).shopOpen;
+   delete (window as any).shopInit;
+   document.body.replaceChildren();
+ }
+});

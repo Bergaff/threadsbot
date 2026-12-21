@@ -57,7 +57,11 @@ export const DONATE_CSS = `
   html[data-theme="light"] .ad-placeholder-title { color: #1e1913; }
   html[data-theme="light"] .ad-placeholder-desc, html[data-theme="light"] .ad-placeholder-tag { color: #5c5346; }
   html[data-theme="light"] .ad-placeholder-actions a { background: #24201a; border-color: #24201a; color: #f7f4ee !important; }
-  html[data-theme="light"] .btn-nav-donate { color: #8a5a00 !important; border-color: #b08a2e !important; }
+  html[data-theme="light"] .btn-nav-donate {
+    background: #f5dfb6; color: #52330e !important; border-color: #997345 !important;
+  }
+  html[data-theme="light"] .btn-nav-donate:hover { background: #ebcb92; }
+  html[data-theme="light"] .btn-nav-donate:focus-visible { outline: 2px solid #654018; outline-offset: 2px; }
   html[data-theme="light"] .donate-box, html[data-theme="light"] .pay-stub { background: #e6ded0; border-color: #b5ab99; }
   html[data-theme="light"] .pay-stub { border-color: #b7791f; }
   html[data-theme="light"] .pay-stub.pay-ok { border-color: #2f7d45; }

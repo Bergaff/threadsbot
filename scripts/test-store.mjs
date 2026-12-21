@@ -121,6 +121,10 @@ check(!(await rights(db,en.ownerId,'a')).all,'EUR refund replay')
 const starEnv={...config,TELEGRAM_TOKEN:"test",WEBHOOK_SECRET:"test"}
 const starSession=await createCommerceSession(db,Date.now())
 const site=async (action,extra={})=>storeApi(new Request('https://x.test/store/api',{method:'POST',headers:{cookie:commerceSessionCookie(starSession.sessionToken).split(';')[0],origin:'https://x.test','Content-Type':'application/json'},body:JSON.stringify({action,lang:'en',product:'day',method:'stars',amountMinor:'30',currency:'XTR',...extra})}),starEnv)
+await db.prepare("DROP TABLE IF EXISTS store_funnel").run()
+for(let i=0;i<2;i++)check((await site('metric',{event:'click'})).ok,'click')
+check(!(await site('metric',{event:'paid'})).ok,'no client payment event')
+check((await s("SELECT n FROM store_funnel WHERE step='click' AND owner_id=?",starSession.ownerId).first()).n===2,'click count')
 const prices=await (await site('status')).json()
 check(prices.webCurrency==='EUR'&&prices.stars.day===30&&prices.web.includes('day'),'both methods')
 check(!(await site('buy')).ok,'unlinked purchase blocked')
@@ -139,6 +143,8 @@ const pre={id:'pre',from:msg.from,invoice_payload:invoice.order,currency:'XTR',t
 let accepted=false
 await starUpdate(starEnv,{pre_checkout_query:pre},{answerPreCheckoutQuery:async(id,ok)=>{accepted=ok}})
 check(accepted&&!(await rights(db,starSession.ownerId,'a')).all,'pre-checkout grants no access')
+const activity=await salesPage()
+check(activity.includes('Путь к оплате')&&activity.includes('Нажал оплату')&&activity.includes('Stars проверены')&&activity.includes(starSession.ownerId.slice(0,10))&&!activity.includes(starSession.ownerId),'admin funnel')
 const payment={...pre,telegram_payment_charge_id:'star-new'}
 const paidUpdate={message:{...msg,successful_payment:payment}}
 await starUpdate(starEnv,paidUpdate,bot)

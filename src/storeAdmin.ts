@@ -1,3 +1,4 @@
+import { funnelReport, stepLabels } from "./storeFunnel";
 import { storeHealth } from "./storeHealth";
 import type { Env } from "./config";
 import { stars } from "./storeStars";
@@ -92,6 +93,13 @@ export async function storeAdmin(req: Request, env: Env) {
     return Response.redirect(new URL("/admin/store", req.url).href, 303);
   }
   const eur = await euroReady(env.DB);
+  const funnel = await funnelReport(env.DB).catch(()=>null);
+  const funnelHtml = funnel ? `<h2>Путь к оплате за 7 дней</h2>
+  <p>Уникальные покупатели на каждом этапе по тарифу и валюте. Переход означает нажатие для открытия кассы или бота. Оплату и выдачу подтверждает сервер.</p>
+  ${table(funnel[0].results)}
+  <details open><summary>Действия покупателей · последние 200 записей</summary>
+  <p>Один код на аккаунт сайта. Telegram ID виден после привязки. Одинаковые действия за день объединены, время последнего указано по Москве. Дни учитываются по UTC.</p>
+  ${table(funnel[1].results.map(r=>({...r,Этап:stepLabels[String(r.Этап)]||r.Этап})))}</details>` : "<p>Статистика этапов временно недоступна.</p>";
   const starPrices = stars(env);
   const active = await offers(env),
     allowed = products(env);
@@ -135,7 +143,7 @@ ${Object.values(catalog).filter(item=>item.product!=="export")
       "</form>",
   )
   .join("")}
-${checks}<h2>Заказы за 7 дней</h2>${table(orders.results)}<h2>Ожидание, ошибки и возвраты</h2>${table(issues.results)}<h2>Уведомления</h2>${table(watch.results)}<h2>Показы и клики за 7 дней</h2><p>События интерфейса, без проверки уникальности.</p>${table(traffic.results)}</html>`,
+${funnelHtml}${checks}<h2>Заказы за 7 дней</h2>${table(orders.results)}<h2>Ожидание, ошибки и возвраты</h2>${table(issues.results)}<h2>Уведомления</h2>${table(watch.results)}<h2>Показы и прежние клики за 7 дней</h2><p>События интерфейса, без проверки уникальности.</p>${table(traffic.results)}</html>`,
     {
       headers: {
         "content-type": "text/html;charset=utf-8",

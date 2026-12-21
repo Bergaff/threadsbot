@@ -40,8 +40,11 @@ function button(txt,fn){
  const b=document.createElement('button');b.className='btn-sharp';b.style.cssText='display:block;width:100%;margin:8px 0;white-space:normal;height:auto;padding:10px'
  b.textContent=txt;b.onclick=async()=>{b.disabled=true;try{await fn()}catch(err){showError(err)}finally{b.disabled=false}};body.appendChild(b)
 }
+function track(product,currency,event){
+ if(product&&currency)call('metric',{product,currency,event}).catch(()=>{})
+}
 async function call(action,data={}){
- const r=await fetch('/store/api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({author,lang,action,...data})})
+ const r=await fetch('/store/api',{method:'POST',keepalive:action==='metric',headers:{'Content-Type':'application/json'},body:JSON.stringify({author,lang,action,...data})})
  const v=await r.json()
  if(!v.ok&&action==='checkout'&&['expired_invoice','check_status'].includes(v.error))return {closed:v.error}
  if(!v.ok&&v.error==='pending'&&action==='buy')return {pending:true}
@@ -68,12 +71,12 @@ window.shopOpen=async function(mode,retry){
  if(mode==='history')line(tr('Бесплатные ${COMMERCE_POLICY.freePosts} постов прочитаны. История открывает до 100 доступных публикаций этого автора.','You reached ${COMMERCE_POLICY.freePosts} free posts. History unlocks up to 100 available posts by this author.'))
  if(retry)line(tr('Лимит обновится ','Limit resets ')+when(retry))
  const premium=v.plans.some(p=>p.product==='premium')
- function pay(r,p,label){
- if(!r.sent){location.assign(r.url);return}
+ function pay(r,p,label,currency){
+ if(!r.sent){track(p,currency,'redirect');location.assign(r.url);return}
  body.replaceChildren()
  line(label)
  line(tr('Откройте счёт в чате с ботом. Он действует 15 минут с момента создания. После оплаты вернитесь сюда.','Open the invoice in the bot chat within 15 minutes of creation. Return here after paying.'))
- const a=document.createElement('a');a.href='https://t.me/threadsreaderbot';a.target='_blank';a.rel='noopener noreferrer';a.className='btn-sharp';a.textContent=tr('Открыть бота','Open bot');body.appendChild(a)
+ const a=document.createElement('a');a.href='https://t.me/threadsreaderbot';a.onclick=()=>track(p,currency,'redirect');a.target='_blank';a.rel='noopener noreferrer';a.className='btn-sharp';a.textContent=tr('Открыть бота','Open bot');body.appendChild(a)
  const state=line('')
  button(tr('Проверить оплату','Check payment'),async()=>{
    const status=(await call('status')).orders.find(o=>o.id===r.order)?.status
@@ -95,6 +98,7 @@ window.shopOpen=async function(mode,retry){
    }
    const label=names[o.product]+(o.author_id?' @'+o.author_id:'')+' · '+money(o.amount_minor,o.currency)
    button(tr('Продолжить оплату · ','Resume payment · ')+label,async()=>{
+     track(o.product,o.currency,'resume')
      const r=await call('checkout',{order:o.id})
      if(r.closed){
        await shopOpen(r.closed==='expired_invoice'?'prices':'account')
@@ -102,7 +106,7 @@ window.shopOpen=async function(mode,retry){
        body.prepend(note)
        return
      }
-     pay(r,o.product,label)
+     pay(r,o.product,label,o.currency)
    })
  }
  const pending=o=>o.status==='created'||o.status==='pending'
@@ -136,7 +140,8 @@ window.shopOpen=async function(mode,retry){
  line('@'+author+' · '+tr('Проверяем публичные посты примерно раз в 6 часов. Новые посты приходят в личный чат.','Public posts checked about every 6 hours. New posts arrive in your private chat.'))
  }
  const key='watch:'+author
- async function connect(label){
+ async function connect(label,p,currency){
+   track(p,currency,'link')
    let token=sessionStorage.getItem(key)
    if(!token){
      token=(await call('link',{product:'watch'})).startParameter
@@ -147,8 +152,8 @@ window.shopOpen=async function(mode,retry){
    line(tr('Откройте бота, нажмите «Старт» и подтвердите привязку. Вернитесь в эту вкладку и введите 6 цифр из бота. Привязка бесплатна.','Open the bot, tap Start and confirm linking. Return to this tab and enter the six digits from the bot. Linking is free.'))
    const a=document.createElement('a');a.textContent=tr('Открыть Telegram','Open Telegram');a.className='btn-sharp';a.href='https://t.me/threadsreaderbot?start='+token;a.target='_blank';a.rel='noopener noreferrer';body.appendChild(a)
    const input=document.createElement('input');input.type='text';input.inputMode='numeric';input.maxLength=6;input.autocomplete='one-time-code';input.placeholder=tr('Код из Telegram','Telegram code');input.style.cssText='display:block;width:100%;padding:10px;margin-top:12px;box-sizing:border-box;font-size:16px';body.appendChild(input)
-   button(tr('Подтвердить код','Confirm code'),async()=>{await call('confirm',{code:input.value.trim(),token});sessionStorage.removeItem(key);await shopOpen(mode,retry)})
-   button(tr('Получить новую ссылку','Get a new link'),()=>{sessionStorage.removeItem(key);return connect(label)})
+   button(tr('Подтвердить код','Confirm code'),async()=>{await call('confirm',{code:input.value.trim(),token});track(p,currency,'linked');sessionStorage.removeItem(key);await shopOpen(mode,retry)})
+   button(tr('Получить новую ссылку','Get a new link'),()=>{sessionStorage.removeItem(key);return connect(label,p,currency)})
    button(tr('Назад','Back'),()=>shopOpen(mode,retry))
  }
  if(!v.linked&&(sessionStorage.getItem(key)||premium&&['prices','watch'].includes(mode)))button(tr('Подключить Telegram','Connect Telegram'),()=>connect('Telegram'))
@@ -158,23 +163,43 @@ window.shopOpen=async function(mode,retry){
  const list=mode==='prices'?['history','day','premium','watch']:mode==='history'?['history','day','premium']:mode==='comments'?['day','premium']:[mode]
  for(const p of list){
  const order=(v.orders||[]).find(o=>pending(o)&&o.product===p&&(!o.author_id||o.author_id===author))
- if(order){resume(order);continue}
+ const localCurrency=lang==='ru'?'RUB':'EUR'
+ if(order&&(order.currency==='XTR'||order.currency===localCurrency))resume(order)
  if(p==='history'&&!(v.count>${COMMERCE_POLICY.freePosts}))continue
  if(premium&&p==='watch'&&v.linked)button(tr('Использовать Premium','Use Premium'),async()=>{await call('use',{product:p});await shopOpen('account')})
  if(premium||!v.active.includes(p)||v.plans.some(x=>x.product===p&&(!x.author_id||x.author_id===author)||p==='history'&&x.product==='day'))continue
  call('metric',{product:p,event:'view'}).catch(()=>{})
  for(const method of ['web','stars']){
  if(method==='web'&&!v.web.includes(p)||method==='stars'&&!v.stars[p])continue
- const currency=method==='stars'?'XTR':v.webCurrency||'RUB'
+ if(method==='web'&&v.webCurrency&&v.webCurrency!==localCurrency)continue
+ const currency=method==='stars'?'XTR':localCurrency
+ if(order&&order.currency===currency)continue
  const amountMinor=currency==='EUR'?eurCents[p]:currency==='XTR'?v.stars[p]:terms[p].amountMinor
  const label=names[p]+' · '+money(amountMinor,currency)
- if((p==='watch'||method==='stars')&&!v.linked){button(label,()=>connect(label));continue}
  button(label,async()=>{
- call('metric',{product:p,event:'click'}).catch(()=>{})
+ track(p,currency,'click')
+ try{
+ if(order){
+   // A previous invoice may still be payable. Only the provider can release it.
+   const check=order.currency!=='XTR'&&order.status==='pending'
+     ?await call('checkout',{order:order.id,checkOnly:'1'}):{}
+   if(check.closed!=='expired_invoice'){
+     track(p,currency,'blocked')
+     const expiry=order.currency==='XTR'?Date.parse(order.created_at)+900000:Date.parse(check.expires)
+     body.replaceChildren()
+     line(names[p])
+     line(tr('Уже есть счёт для этого тарифа. Проверьте его в «Моих покупках». После истечения счёта можно выбрать другой способ оплаты.','You already have an invoice for this plan. Check My purchases. Once it expires, you can choose a different payment method.'))
+     if(Number.isFinite(expiry))line(tr('Действует до ','Valid until ')+when(expiry))
+     button(tr('Мои покупки','My purchases'),()=>shopOpen('account'))
+     button(tr('Назад','Back'),()=>shopOpen(mode,retry))
+     return
+   }
+ }
+ if((p==='watch'||method==='stars')&&!v.linked)return await connect(label,p,currency)
  const r=await call('buy',{product:p,method,currency,amountMinor:String(amountMinor)})
- if(r.pending)return shopOpen('account')
- return pay(r,p,label)
-
+ if(r.pending){track(p,currency,'blocked');return shopOpen('account')}
+ return pay(r,p,label,currency)
+ }catch(err){track(p,currency,'error');throw err}
  })
  }
  }
