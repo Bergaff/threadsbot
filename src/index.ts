@@ -1,3 +1,4 @@
+import {markStoreAuthorRestricted, clearStoreAuthorRestriction} from "./storeRestrictions";
 import {starUpdate} from "./storeStars";
 import {account, storeApi, rights, limitedComments, offers, json as storeJson} from "./store";
 import { adFree, readExtras } from "./storeReading";
@@ -1057,8 +1058,9 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           if (!isAdmin) {
             ctx.waitUntil(trackScrape(env, "more", fresh.status, fresh.data?.posts?.length || 0, Date.now() - reqStart, `@${username}`, fresh.error || "").catch(() => {}));
           }
-          if (fresh.status === "access_restricted") {
-            return Response.json({ok:false,status:fresh.status,error:"Это закрытый профиль."},{status:403,headers:noStore});
+          if (fresh.status === "access_restricted" || fresh.status === "user_not_found") {
+            if (env.STORE_ENABLED === "1") await markStoreAuthorRestricted(env.DB,username,Date.now());
+            return Response.json({ok:false,status:fresh.status,error:fresh.status === "user_not_found" ? "Профиль не найден." : "Это закрытый профиль."},{status:fresh.status === "user_not_found" ? 404 : 403,headers:noStore});
           }
           if (fresh.status !== "ok" || !fresh.data) {
             await logSystem(env, "warn", "api", `[API_MORE] @${username}: скрапер вернул ${fresh.status}`);
@@ -1231,6 +1233,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         }
         if (ownsFetch) await logSystem(env, "info", "api", `[API_RESULT] @${username}: status=${fetched.status}, постов=${fetched.data?.posts?.length || 0}`);
         if (fetched.status === "ok" && fetched.data) {
+          if (env.STORE_ENABLED === "1" && ownsFetch) await clearStoreAuthorRestriction(env.DB,username,reqStart);
           if (Array.isArray(fetched.data.posts)) {
             fetched.data.posts = fetched.data.posts.filter((p: any) => !p.author || p.author.toLowerCase() === username);
           }
@@ -1249,9 +1252,11 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         }
 
         if (fetched.status === "access_restricted") {
+          if (env.STORE_ENABLED === "1") await markStoreAuthorRestricted(env.DB,username,Date.now());
           return Response.json({ok:false,status:fetched.status,error:"Это закрытый профиль."}, {status:403,headers:{"cache-control":"no-store"}});
         }
         if (fetched.status === "user_not_found") {
+          if (env.STORE_ENABLED === "1") await markStoreAuthorRestricted(env.DB,username,Date.now());
           // Negative caching: кешируем "пользователь не найден" в D1 и на Edge
           await db.setCache(username, "web_profile", {
             notFound: true,

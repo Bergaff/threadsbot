@@ -9,12 +9,15 @@ import {adFree,readExtras,telegramPlan} from './src/storeReading'
 import {commerceTermsSnapshot} from './src/commerceCatalog'
 import {watchBot,runStore} from './src/storeWatch'
 import {starUpdate} from './src/storeStars'
+import {markStoreAuthorRestricted,clearStoreAuthorRestriction} from './src/storeRestrictions'
 import {storeAdmin} from './src/storeAdmin'
 export default {async fetch(request,env){
 const check=(v,name)=>{if(!v)throw Error(name)}
 const db=env.DB,s=(q,...a)=>db.prepare(q).bind(...a)
 await db.prepare("DROP TABLE IF EXISTS store_packs").run()
 await db.prepare("CREATE TABLE subscriptions(user_id INTEGER PRIMARY KEY,expires_at TEXT)").run()
+await db.prepare("CREATE TABLE cache(username TEXT,mode TEXT,page INTEGER,data TEXT NOT NULL,cached_at TEXT NOT NULL,PRIMARY KEY(username,mode,page))").run()
+await db.prepare("CREATE TABLE bot_state(scope TEXT NOT NULL,state_key TEXT NOT NULL,value TEXT NOT NULL,updated_at TEXT NOT NULL,PRIMARY KEY(scope,state_key))").run()
 const {ownerId:user,sessionToken}=await createCommerceSession(db,Date.now())
 const cookie=commerceSessionCookie(sessionToken).split(';')[0]
 const req=(code)=>new Request('https://x.test/api/comments/a/1?code='+code,{headers:{cookie}})
@@ -64,6 +67,19 @@ for(const p of ['history','day','export','watch','premium']){
 check((await s('SELECT COUNT(*) AS n FROM commerce_entitlements').first()).n===5,'dedup')
 check((await s('SELECT uid FROM store_following WHERE uid=123').first()).uid===123,'watch')
 check((await s('SELECT COUNT(*) AS n FROM store_exports').first()).n===1,'export')
+const download=()=>storeApi(new Request('https://x.test/store/download?id=shop_export&format=csv',{headers:{cookie}}),env)
+check((await download()).status===200,'public export')
+await markStoreAuthorRestricted(db,'AUTHOR',1000)
+check((await download()).status===410,'restricted export blocked despite saved snapshot')
+await clearStoreAuthorRestriction(db,'author',999)
+check((await download()).status===410,'older public fetch cannot unblock')
+await markStoreAuthorRestricted(db,'author',2000)
+await markStoreAuthorRestricted(db,'author',1500)
+await clearStoreAuthorRestriction(db,'author',1750)
+check((await download()).status===410,'older observation cannot overwrite restriction')
+await clearStoreAuthorRestriction(db,'author',2001)
+check((await download()).status===200,'new public observation restores export')
+
 check((await api('status')).ok,'history')
 const other=await createCommerceSession(db,Date.now())
 await s("INSERT INTO commerce_watch_links VALUES(?,?,?)",other.ownerId,456,Date.now()).run()

@@ -1,3 +1,4 @@
+import {storeAuthorRestricted} from "./storeRestrictions";
 import {readExtras,linkedSubscription} from "./storeReading";
 import { nextReadingDay } from "./commerceCatalog";
 import { recordStep } from "./storeFunnel";
@@ -377,8 +378,9 @@ export async function storeApi(req: Request, env: Env) {
       .bind(url.searchParams.get("id"), owner, now)
       .first<{ data: string; author: string }>();
     if (!row) return fail("expired", 404);
+    if (await storeAuthorRestricted(db,row.author)) return fail("unavailable",410);
     const cache = await new Database(env).cache<any>(row.author, "web_profile");
-    if (cache?.notFound || cache?.status === "user_not_found")
+    if (cache?.notFound || cache?.status === "user_not_found" || cache?.status === "access_restricted")
       return fail("unavailable", 410);
     const csv = url.searchParams.get("format") === "csv",
       posts = JSON.parse(row.data);
