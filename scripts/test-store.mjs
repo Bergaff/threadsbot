@@ -115,7 +115,9 @@ const requestShop=(token,action,params={})=>storeApi(new Request('https://x.test
 check(!(await (await requestShop(sessionToken,'status')).json()).web.length,'no English RUB fallback')
 const renew=async()=> (await (await requestShop(sessionToken,'renew_recovery')).json()).recovery
 const old=await renew(),fresh=await renew()
-check(old&&fresh&&old!==fresh&&!await recoverCommerceSession(db,old,Date.now()),'retire old recovery')
+check(old&&fresh&&old!==fresh&&await recoverCommerceSession(db,old,Date.now()),'old recovery survives lost response')
+check((await requestShop(sessionToken,'confirm_recovery',{code:fresh})).ok,'confirm new recovery')
+check(!await recoverCommerceSession(db,old,Date.now()),'retire old only after confirmation')
 const upgrade=()=>storeAdmin(new Request('https://x.test/admin/store',{method:'POST',headers:{origin:'https://x.test'},body:new URLSearchParams({action:'enable-eur'})}),config)
 check((await upgrade()).status===303,'upgrade')
 check((await upgrade()).status===303,'repeat upgrade')
@@ -146,6 +148,8 @@ const evt={order_id:euro.id,payment_id:'pay-eur',status:'paid',currency:'RUB',am
 check(!(await settle(config,{...evt,currency:'EUR'},false)).ok,'currency mismatch')
 check(!(await settle(config,{...evt,amount:'1.00'},false)).ok,'price mismatch')
 check(!(await rights(db,en.ownerId,'a')).all,'invalid payments rejected')
+check(!(await settle(config,evt,true)).ok,'sandbox event cannot grant real rights')
+check((await s("SELECT status FROM commerce_orders WHERE id=?",euro.id).first()).status==='pending' && !(await rights(db,en.ownerId,'a')).all,'sandbox isolation')
 await settle(config,evt,false)
 await settle(config,evt,false)
 check(!(await resume(en.sessionToken)).ok,'paid order closed')
@@ -218,6 +222,43 @@ check((await rights(db,starSession.ownerId,'a')).all&&await adFree(db,starSessio
 check((await (await site('status')).json()).botSubscription,'linked account')
 await s("DELETE FROM subscriptions WHERE user_id=789").run()
 check(!(await rights(db,starSession.ownerId,'a')).all,'bot expiration')
+// A short source window must not erase the previous overlap anchor or hide a gap.
+await s("UPDATE store_feeds SET seen=?,due=0 WHERE author='author'",JSON.stringify(['old-anchor'])).run()
+await runStore(env,async()=>({exists:true,feedPosts:[{id:'newgap',date:new Date(Date.now()+1000).toISOString(),text:'new'}]}),tg)
+const gaprow=await s("SELECT seen,gap FROM store_feeds WHERE author='author'").first()
+check(gaprow.gap===1&&JSON.parse(gaprow.seen)[0]==='old-anchor','gap retains anchor')
+check(!!await s("SELECT id FROM store_messages WHERE author='author' AND code='gap:old-anchor'").first(),'gap warning queued')
+await s("UPDATE store_feeds SET due=0 WHERE author='author'").run()
+await runStore(env,async()=>({exists:true,feedPosts:[{id:'newgap',date:new Date(Date.now()+1000).toISOString(),text:'new'},{id:'old-anchor',date:new Date(Date.now()-1000).toISOString(),text:'old'}]}),tg)
+check((await s("SELECT gap FROM store_feeds WHERE author='author'").first()).gap===0,'gap clears only on overlap')
+// Independent day orders extend from the latest unrefunded expiry, including across providers.
+const dayTerms=commerceTermsSnapshot('day')
+const dayOrder=async(id,payment)=>{
+ await s("INSERT INTO commerce_orders VALUES(?,?,?,?,?,?,?,?,?,?,?)",id,user,'day',dayTerms.amountMinor,'RUB',dayTerms.policyVersion,JSON.stringify(dayTerms),null,'pending',now,now).run()
+ await s("INSERT INTO store_invoices VALUES(?,?,?)",id,payment,'terminal').run()
+ const event={order_id:id,payment_id:payment,status:'paid',currency:'RUB',amount:String(dayTerms.amountMinor/100)}
+ check((await settle(env,event,false)).ok,'settle '+id)
+ return event
+}
+const aevent=await dayOrder('day_renew_a','daypay_a')
+const ae=await s("SELECT expires_at FROM commerce_entitlements WHERE id='day_renew_a'").first()
+const denied=await requestShop(sessionToken,'buy',{lang:'ru',product:'day',method:'web'})
+check((await denied.json()).error==='already_active','renewal must be explicit')
+const bevent=await dayOrder('day_renew_b','daypay_b')
+const be=await s("SELECT expires_at FROM commerce_entitlements WHERE id='day_renew_b'").first()
+check(Date.parse(be.expires_at)-Date.parse(ae.expires_at)===86400000,'card renewal extends from expiry')
+await settle(env,bevent,false)
+check((await s("SELECT expires_at FROM commerce_entitlements WHERE id='day_renew_b'").first()).expires_at===be.expires_at,'replay does not extend twice')
+await s("INSERT INTO commerce_orders VALUES(?,?,?,?,?,?,?,?,?,?,?)",'xshop_day_renew_star',user,'day',30,'XTR',dayTerms.policyVersion,JSON.stringify(dayTerms),null,'pending',now,now).run()
+const starEvent={message:{from:{id:123},successful_payment:{invoice_payload:'xshop_day_renew_star',telegram_payment_charge_id:'renew-star',currency:'XTR',total_amount:30}}}
+await starUpdate(env,starEvent,tg);await starUpdate(env,starEvent,tg)
+const ce=await s("SELECT expires_at FROM commerce_entitlements WHERE id='xshop_day_renew_star'").first()
+check(Date.parse(ce.expires_at)-Date.parse(be.expires_at)===86400000,'Stars extends from card expiry')
+await settle(env,{...bevent,status:'refunded'},false)
+check((await s("SELECT revoked_at FROM commerce_entitlements WHERE id='day_renew_b'").first()).revoked_at,'refunded order revoked')
+check(!(await s("SELECT revoked_at FROM commerce_entitlements WHERE id='xshop_day_renew_star'").first()).revoked_at,'other renewal remains')
+
+
 return Response.json({ok:true})
 }}
 `;

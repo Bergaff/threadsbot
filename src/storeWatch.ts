@@ -1,3 +1,4 @@
+import {markStoreAuthorRestricted} from "./storeRestrictions";
 import type { Env } from "./config";
 import { Telegram, type TelegramUpdate } from "./telegram";
 import { claimWatchLink, inspectWatchLink } from "./commerceWatchLink";
@@ -190,6 +191,7 @@ export async function runStore(
     const pub = await fetchProfile(o.author_id, { fast: true }).catch(
       () => null,
     );
+    if (pub?.exists === false) await markStoreAuthorRestricted(db,o.author_id,Date.now());
     if (!pub?.exists || !pub.feedPosts?.length) {
       await s(
         "UPDATE commerce_orders SET updated_at=? WHERE id=? AND status='paid'",
@@ -220,6 +222,7 @@ export async function runStore(
     const publicData = await fetchProfile(f.author, { fast: true }).catch(
       () => null,
     );
+    if (publicData?.exists === false) await markStoreAuthorRestricted(db,f.author,Date.now());
     if (!publicData?.exists || !publicData.feedPosts?.length) continue;
     const posts = snapshot(f.author, publicData.feedPosts);
     if (!posts.length) continue;
@@ -242,7 +245,16 @@ export async function runStore(
           lease,
         ),
       );
-    const seen = JSON.stringify(
+    // Never discard the last overlap anchor when the source returned only a short window.
+    // The public endpoint offers no cursor here: alert subscribers and retry instead of
+    // silently treating the newer window as complete history.
+    if (gap) jobs.push(s(
+      `INSERT OR IGNORE INTO store_messages(owner,author,code,body,due,created)
+       SELECT owner,author,?,'',?,? FROM store_following WHERE author=? AND since<?
+       AND EXISTS(SELECT 1 FROM store_feeds WHERE author=? AND lease=?)`,
+      'gap:' + [...known][0],now,now,f.author,now,f.author,lease,
+    ));
+    const seen = gap ? f.seen : JSON.stringify(
       [...new Set([...posts.map((p) => p.postId), ...known])].slice(0, 300),
     );
     await db.batch([
@@ -250,7 +262,7 @@ export async function runStore(
       s(
         "UPDATE store_feeds SET seen=?,due=?,lease=NULL,gap=? WHERE author=? AND lease=?",
         seen,
-        now + 21600000,
+        now + (gap ? 3600000 : 21600000),
         gap ? 1 : 0,
         f.author,
         lease,
@@ -295,6 +307,9 @@ export async function runStore(
       ? (ru ? "Слежение включено для @" : "Alerts activated for @") +
         author +
         " · /tracks"
+      : item.code.startsWith("gap:")
+        ? (ru ? "Часть публикаций могла быть пропущена: источник показал неполную ленту. Проверьте профиль вручную." : "Some posts may have been missed because the source returned an incomplete feed. Please check the profile manually.") +
+          ' · <a href="' + link + '">@' + author + '</a>'
       : item.code.startsWith("expiry:")
         ? (ru ? "Наблюдение скоро закончится" : "Monitoring expires soon") +
           ' · <a href="' +

@@ -262,3 +262,46 @@ it("does not resume old card orders in English",async()=>{
    }
  }finally{document.body.replaceChildren();delete (window as any).shopOpen;delete (window as any).shopInit}
 });
+
+it("shows the initial recovery code before shopping and retries confirmation without losing it",async()=>{
+ const {storePanel}=await import("../src/storeUi");
+ const [markup,js]=storePanel("author","ru").split("<script>");
+ document.body.innerHTML=markup;
+ const modal=document.querySelector("dialog")!;modal.showModal=()=>{modal.open=true};
+ const code="a".repeat(43);let confirms=0;const actions:string[]=[];
+ const fetch=vi.fn(async(_:string,init:RequestInit)=>{
+  const data=JSON.parse(String(init.body));actions.push(data.action);
+  if(data.action==='confirm_recovery'){confirms++;expect(data.code).toBe(code);if(confirms===1)throw Error('lost reply');}
+  return {json:async()=>data.action==='init'?{ok:true,recovery:code}:{ok:true,active:[],web:[],stars:{},plans:[]}};
+ });
+ new Function('fetch',js.split('</script>')[0])(fetch);
+ try{
+  await (window as any).shopOpen('prices');
+  expect(modal.textContent).toContain(code);expect(actions).toEqual(['init']);
+  const save=()=>Array.from(modal.querySelectorAll('button')).find(b=>b.textContent==='Я сохранил код')!;
+  save().click();await vi.waitFor(()=>expect(modal.querySelector('[role=alert]')).not.toBeNull());
+  expect(modal.textContent).toContain(code);
+  save().click();await vi.waitFor(()=>expect(actions).toContain('status'));
+  expect(modal.textContent).not.toContain(code);expect(confirms).toBe(2);
+ }finally{document.body.replaceChildren();delete (window as any).shopOpen;delete (window as any).shopInit;}
+});
+
+it('offers explicit day renewal and sends the renewal flag',async()=>{
+ const {storePanel}=await import('../src/storeUi');
+ const [markup,js]=storePanel('author','ru').split('<script>');document.body.innerHTML=markup;
+ const modal=document.querySelector('dialog')!;modal.showModal=()=>{modal.open=true};
+ const calls:any[]=[];
+ const fetch=vi.fn(async(_:string,init:RequestInit)=>{
+  const data=JSON.parse(String(init.body));calls.push(data);
+  return {json:async()=>data.action==='buy'?{ok:true,sent:true,order:'xshop_renew'}:{ok:true,active:['day'],web:[],stars:{day:30},plans:[{product:'day',expires_at:new Date(Date.now()+86400000).toISOString()}],orders:[],linked:true}};
+ });
+ new Function('fetch',js.split('</script>')[0])(fetch);
+ try{
+  await (window as any).shopOpen('prices');
+  const day=modal.querySelector<HTMLButtonElement>('[data-plan=day]')!;
+  expect(day.textContent).toContain('Продлить');day.click();
+  expect(modal.textContent).toContain('добавятся к окончанию');
+  modal.querySelector<HTMLButtonElement>('[data-stars=day]')!.click();
+  await vi.waitFor(()=>expect(calls.find(x=>x.action==='buy')).toMatchObject({product:'day',renew:'1',method:'stars'}));
+ }finally{document.body.replaceChildren();delete (window as any).shopOpen;delete (window as any).shopInit;}
+});

@@ -1,3 +1,4 @@
+import {allowStoreSession} from "./storeRateLimit";
 import {storeAuthorRestricted} from "./storeRestrictions";
 import {readExtras,linkedSubscription} from "./storeReading";
 import { nextReadingDay } from "./commerceCatalog";
@@ -16,6 +17,7 @@ import {
   findCommerceOwner,
   recoverCommerceSession,
   renewRecovery,
+  confirmRecovery,
   commerceSessionCookie,
 } from "./commerceSession";
 import { createWatchLink, confirmWatchLink } from "./commerceWatchLink";
@@ -228,7 +230,11 @@ export async function settle(env: Env, ev: RollyEvent, test: boolean) {
       ),
       sql(
         `INSERT OR IGNORE INTO commerce_entitlements
- SELECT id,id,owner_id,product,author_id,?,strftime('%Y-%m-%dT%H:%M:%fZ',?,?),NULL FROM commerce_orders WHERE id=? AND status='paid' AND product NOT IN ('watch','export')`,
+ SELECT o.id,o.id,o.owner_id,o.product,o.author_id,?,strftime('%Y-%m-%dT%H:%M:%fZ',
+ CASE WHEN o.product='day' THEN max(?,coalesce((SELECT max(e.expires_at) FROM commerce_entitlements e WHERE e.owner_id=o.owner_id AND e.product='day' AND e.author_id IS o.author_id AND e.revoked_at IS NULL),?)) ELSE ? END,?),NULL
+ FROM commerce_orders o WHERE o.id=? AND o.status='paid' AND o.product NOT IN ('watch','export')`,
+        now,
+        now,
         now,
         now,
         "+" + terms.durationSeconds + " seconds",
@@ -423,6 +429,8 @@ export async function storeApi(req: Request, env: Env) {
   const { action, product, author = "" } = body,
     lang = body.lang === "en" ? "en" : "ru";
   if (action === "recover" || (action === "init" && !owner)) {
+    if (!allowStoreSession(req.headers.get("cf-connecting-ip") || "",action,now))
+      return json({ok:false,error:"rate_limited"},429);
     const newSession =
       action === "recover"
         ? await recoverCommerceSession(db, body.code, now)
@@ -466,6 +474,9 @@ export async function storeApi(req: Request, env: Env) {
       network,
     ).run();
     return json({ ok: true });
+  }
+  if (action === "confirm_recovery") {
+    return await confirmRecovery(db, session(req), body.code, now) ? json({ok:true}) : fail("recovery_failed");
   }
   if (action === "renew_recovery") {
     const recovery = await renewRecovery(db, session(req), now);
@@ -644,7 +655,7 @@ export async function storeApi(req: Request, env: Env) {
     return fail("too_large");
   if (action !== "buy" || !active.includes(p)) return fail("unavailable");
   if (
-    (existing && (p !== "history" || existing.product==="premium" || (await readExtras(db,owner)).reading.paid>0)) ||
+    (existing && !(p === "day" && existing.product === "day" && body.renew === "1") && (p !== "history" || existing.product==="premium" || (await readExtras(db,owner)).reading.paid>0)) ||
     (p === "history" && (await rights(db, owner, author)).all)
   )
     return fail("already_active");

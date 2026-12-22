@@ -56,11 +56,11 @@ async function call(action,data={}){
  }
  if(!v.ok&&action==='checkout'&&['expired_invoice','check_status'].includes(v.error))return {closed:v.error}
  if(!v.ok&&v.error==='pending'&&action==='buy')return {pending:true}
- if(!v.ok)throw new ShopNotice(({rate_unavailable:'Exchange rate unavailable. Reopen pricing or try later.',price_changed:tr('Цена изменилась. Откройте тарифы заново.','Price changed. Reopen pricing to confirm.'),payment_failed:tr('Не удалось создать счёт. Попробуйте позже.','Could not create the payment. Please try again later.'),short:tr('Пока нет подтверждённых постов сверх ${COMMERCE_POLICY.freePosts}','No confirmed posts beyond ${COMMERCE_POLICY.freePosts}'),refresh_profile:tr('Обновите профиль и повторите','Refresh the profile first'),code:tr('Неверный код или ссылка истекла','Incorrect code or expired link'),pending:tr('Откройте «Мои покупки», чтобы продолжить оплату.','Open My purchases to resume payment.'),check_status:tr('Обновите список покупок.','Refresh your purchases.'),missing_url:tr('Не удалось открыть счёт. Повторите позже или напишите в поддержку /paysupport.','Unable to open checkout. Retry later or contact /paysupport.'),limit:tr('Лимит исчерпан','Limit reached'),already_active:tr('Уже оплачено','Already active')})[v.error]||tr('Действие недоступно. Проверьте покупки.','Unavailable. Check your purchases.'))
+ if(!v.ok)throw new ShopNotice(({rate_limited:tr('Слишком много попыток. Попробуйте через 10 минут.','Too many attempts. Please try again in 10 minutes.'),rate_unavailable:'Exchange rate unavailable. Reopen pricing or try later.',price_changed:tr('Цена изменилась. Откройте тарифы заново.','Price changed. Reopen pricing to confirm.'),payment_failed:tr('Не удалось создать счёт. Попробуйте позже.','Could not create the payment. Please try again later.'),short:tr('Пока нет подтверждённых постов сверх ${COMMERCE_POLICY.freePosts}','No confirmed posts beyond ${COMMERCE_POLICY.freePosts}'),refresh_profile:tr('Обновите профиль и повторите','Refresh the profile first'),code:tr('Неверный код или ссылка истекла','Incorrect code or expired link'),pending:tr('Откройте «Мои покупки», чтобы продолжить оплату.','Open My purchases to resume payment.'),check_status:tr('Обновите список покупок.','Refresh your purchases.'),missing_url:tr('Не удалось открыть счёт. Повторите позже или напишите в поддержку /paysupport.','Unable to open checkout. Retry later or contact /paysupport.'),limit:tr('Лимит исчерпан','Limit reached'),already_active:tr('Уже оплачено','Already active')})[v.error]||tr('Действие недоступно. Проверьте покупки.','Unavailable. Check your purchases.'))
  return v
 }
-let initializing
-window.shopInit=()=>initializing||(initializing=call('init').then(()=>{sessionStorage.removeItem('storeRecovery')}).catch(e=>{initializing=null;throw e}))
+let initializing,pendingRecovery
+window.shopInit=()=>initializing||(initializing=call('init').then(v=>{if(v.recovery)pendingRecovery=v.recovery}).catch(e=>{initializing=null;throw e}))
 let countdown
 function stopTimer(){clearInterval(countdown);countdown=undefined}
 modal.addEventListener('close',()=>{stopTimer();body.replaceChildren()})
@@ -70,14 +70,16 @@ window.shopOpen=async function(mode,retry,selected){
  body.replaceChildren();line(tr('Загрузка…','Loading…'))
  try{
  await window.shopInit()
+ function showCode(code,next){
+   pendingRecovery=code
+   body.replaceChildren()
+   line(tr('Сохраните код в надёжном месте. Никому его не отправляйте. После подтверждения предыдущие коды и сессии перестанут действовать.','Keep this code safe and never share it. After confirmation, previous codes and sessions stop working.'))
+   line(code).style.userSelect='all'
+   button(tr('Я сохранил код','I saved the code'),async()=>{await call('confirm_recovery',{code});pendingRecovery=null;await shopOpen(next||'account')})
+ }
+ if(pendingRecovery){showCode(pendingRecovery,mode);return}
  const v={web:[],stars:{},...await call('status')}
  body.replaceChildren()
- function showCode(code){
-   body.replaceChildren()
-   line(tr('Сохраните новый код в надёжном месте. Старый код больше не действует. Никому не отправляйте код.','Keep your new code safe. The old code no longer works. Never share your code.'))
-   line(code).style.userSelect='all'
-   button(tr('Закрыть код','Hide code'),()=>shopOpen('account'))
- }
  const key='watch:'+author
  if(v.botSubscription)line(tr('Подписка Telegram действует и на сайте до ','Telegram subscription active on the website until ')+when(v.botSubscription.expires_at))
  if(!v.linked&&['account','prices','watch'].includes(mode))button(tr('Связать с Telegram','Connect Telegram'),()=>connect('Telegram'))
@@ -176,7 +178,7 @@ window.shopOpen=async function(mode,retry,selected){
  }
  line(tr('Код нужен только для восстановления покупок в другом браузере или после удаления cookies. Сохраните его заранее.','Save a code before switching browsers or clearing cookies. You only need it to restore purchases.'))
  button(tr('Получить новый код восстановления','Get a new recovery code'),async()=>{
-   if(confirm(tr('Предыдущий код перестанет действовать. Выпустить новый?','This will invalidate the previous code. Continue?')))showCode((await call('renew_recovery')).recovery)
+   showCode((await call('renew_recovery')).recovery)
  })
  button(tr('Восстановить покупки','Restore purchases'),async()=>{const code=prompt(tr('Код восстановления','Recovery code'));if(code){const data=await call('recover',{code});showCode(data.recovery)}})
  button(tr('Поддержка · /paysupport','Support · /paysupport'),()=>window.open('https://t.me/threadsreaderbot','_blank','noopener'))
@@ -212,7 +214,8 @@ window.shopOpen=async function(mode,retry,selected){
  const matchingOrder=order&&(order.currency==='XTR'||lang==='ru'&&!order.eur_cents&&order.currency==='RUB')
  if(matchingOrder){resume(order);continue}
  if(premium&&p==='watch'&&v.linked)button(tr('Использовать Premium','Use Premium'),async()=>{await call('use',{product:p});await shopOpen('account')})
- if(premium||!v.active.includes(p)||v.plans.some(x=>p==='history'?(x.product==='day'||x.product==='history'&&!x.author_id&&v.reading?.paid!==0):x.product===p&&(!x.author_id||x.author_id===author)))continue
+ const dayRenew=p==='day'&&!premium&&v.plans.some(x=>x.product==='day')
+ if(premium||!v.active.includes(p)||!dayRenew&&v.plans.some(x=>p==='history'?(x.product==='day'||x.product==='history'&&!x.author_id&&v.reading?.paid!==0):x.product===p&&(!x.author_id||x.author_id===author)))continue
  if(v.botSubscription){
    if(p==='watch')button(tr('Следить через подписку Telegram','Track with your Telegram subscription'),()=>window.open('https://t.me/threadsreaderbot?start=track_'+encodeURIComponent(author),'_blank','noopener'))
    continue
@@ -227,6 +230,7 @@ window.shopOpen=async function(mode,retry,selected){
  if(p==='history')line(tr('Сначала расходуются бесплатные посты. Кнопка загрузки открывает до 15 дополнительных постов за раз. Повторы в пределах срока бесплатны. Остаток сгорает через 72 часа после оплаты.','Free posts are used first. Each click loads up to 15 extra posts. Rereading is free during the period. Unused posts expire 72 hours after payment.'))
  if(p!=='watch')line(tr('До 100 доступных публикаций на профиль, включая первые 30.','Up to 100 available posts per profile, including the first 30.'))
  if(p==='watch'||p==='premium')line(tr('Уведомления о новых публикациях приходят в Telegram. Проверяем примерно раз в 6 часов.','Get new post alerts in Telegram. We check about every 6 hours.'))
+ if(dayRenew)line(tr('Новые 24 часа добавятся к окончанию действующих суток.','Another 24 hours will be added after your current day ends.'))
  line(tr('Выберите способ оплаты. Без автопродления.','Use Telegram Stars to pay. Your plan works here and in the linked bot.'))
  for(const method of ['web','stars']){
  if(method==='web'&&!card||method==='stars'&&!hasStars)continue
@@ -255,7 +259,7 @@ window.shopOpen=async function(mode,retry,selected){
    }
  }
  if((p==='watch'||method==='stars')&&!v.linked)return await connect(label,p,currency)
- const r=await call('buy',{product:p,method,currency,amountMinor:String(amountMinor)})
+ const r=await call('buy',{product:p,method,currency,amountMinor:String(amountMinor),...(dayRenew?{renew:'1'}:{})})
  if(r.pending){track(p,currency,'blocked');return shopOpen('account')}
  return pay(r,p,label,currency)
  }catch(err){track(p,currency,'error');throw err}
@@ -263,7 +267,7 @@ window.shopOpen=async function(mode,retry,selected){
  if(method==='stars')choice.dataset.stars=p
 
  }
- line(tr('Код восстановления необязателен. Получите его в «Моих покупках» перед сменой браузера.','Recovery codes are optional. Get one in My purchases before switching browsers.'))
+ line(tr('Сохраните код восстановления до смены браузера. Его можно получить в «Моих покупках».','Save your recovery code before switching browsers. You can get one in My purchases.'))
  button(tr('Назад','Back'),()=>shopOpen(mode,retry))
  button(tr('Мои покупки','My purchases'),()=>shopOpen('account'))
  }
@@ -271,7 +275,7 @@ window.shopOpen=async function(mode,retry,selected){
  call('metric',{product:p,event:'view'}).catch(()=>{})
  const price=card?money(terms[p].amountMinor,'RUB'):money(v.stars[p],'XTR')
  const title=p==='day'&&mode==='comments'?tr('Все комментарии и профили · 24 ч','All comments and profiles · 24h'):names[p]
- const plan=button(title+' · '+price,()=>{call('metric',{product:p,event:'select'}).catch(()=>{});methods()})
+ const plan=button((dayRenew?tr('Продлить · ','Renew · '):'')+title+' · '+price,()=>{call('metric',{product:p,event:'select'}).catch(()=>{});methods()})
  plan.dataset.plan=p
  if((mode==='history'&&p==='history')||(mode==='comments'&&p==='day')||mode==='watch')plan.classList.add('btn-sharp-primary')
  }

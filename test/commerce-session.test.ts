@@ -7,7 +7,7 @@ import {mkdtempSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 // @ts-ignore
 import {join} from "node:path";
-import {commerceSessionCookie,createCommerceSession,findCommerceOwner,recoverCommerceSession,COMMERCE_SESSION_SECONDS} from "../src/commerceSession";
+import {commerceSessionCookie,createCommerceSession,findCommerceOwner,recoverCommerceSession,confirmRecovery,COMMERCE_SESSION_SECONDS} from "../src/commerceSession";
 const dirs:string[]=[];
 afterEach(()=>{for(const d of dirs.splice(0))rmSync(d,{recursive:true,force:true});});
 function fixture():D1Database {
@@ -30,7 +30,7 @@ except: c.rollback();raise
   batch:async(statements:unknown[])=>execute(statements)};
  return db as unknown as D1Database;
 }
-describe("модель гостевой сессии и одноразового восстановления",()=>{
+describe("модель гостевой сессии и подтверждаемого восстановления",()=>{
  it("создаёт изолированных владельцев, хранит только хеши и проверяет срок",async()=>{
   const db=fixture(),now=1_000_000,a=await createCommerceSession(db,now),b=await createCommerceSession(db,now);
   expect(a.ownerId).not.toBe(b.ownerId);expect(a.sessionToken).not.toBe(a.recoveryCode);
@@ -43,16 +43,19 @@ describe("модель гостевой сессии и одноразового
   expect(stored?.token_hash).toMatch(/^[0-9a-f]{64}$/);expect(stored?.token_hash).not.toBe(a.sessionToken);
   expect(recovery?.code_hash).toMatch(/^[0-9a-f]{64}$/);expect(recovery?.code_hash).not.toBe(a.recoveryCode);
  });
- it("один recovery-код восстанавливает только одного владельца, меняет код и отзывает старую сессию",async()=>{
+ it("потерянный ответ не уничтожает старый код или сессию, подтверждение безопасно повторить",async()=>{
   const db=fixture(),now=2_000_000,old=await createCommerceSession(db,now),other=await createCommerceSession(db,now);
-  const attempts=await Promise.all(Array.from({length:10},()=>recoverCommerceSession(db,old.recoveryCode,now+1)));
-  const winners=attempts.filter(x=>x!==null);expect(winners).toHaveLength(1);const restored=winners[0]!;
-  expect(restored.ownerId).toBe(old.ownerId);expect(restored.recoveryCode).not.toBe(old.recoveryCode);
-  expect(await findCommerceOwner(db,old.sessionToken,now+1)).toBeNull();
-  expect(await findCommerceOwner(db,restored.sessionToken,now+1)).toBe(old.ownerId);
-  expect(await findCommerceOwner(db,other.sessionToken,now+1)).toBe(other.ownerId);
-  expect(await recoverCommerceSession(db,old.recoveryCode,now+2)).toBeNull();
-  expect((await recoverCommerceSession(db,restored.recoveryCode,now+2))?.ownerId).toBe(old.ownerId);
+  const lost=await recoverCommerceSession(db,old.recoveryCode,now+1);
+  const restored=await recoverCommerceSession(db,old.recoveryCode,now+2);
+  expect(lost?.ownerId).toBe(old.ownerId);expect(restored?.ownerId).toBe(old.ownerId);
+  expect(await findCommerceOwner(db,old.sessionToken,now+2)).toBe(old.ownerId);
+  expect(await confirmRecovery(db,other.sessionToken,restored!.recoveryCode,now+3)).toBe(false);
+  expect(await confirmRecovery(db,restored!.sessionToken,restored!.recoveryCode,now+3)).toBe(true);
+  expect(await confirmRecovery(db,restored!.sessionToken,restored!.recoveryCode,now+4)).toBe(true);
+  expect(await findCommerceOwner(db,old.sessionToken,now+4)).toBeNull();
+  expect(await findCommerceOwner(db,other.sessionToken,now+4)).toBe(other.ownerId);
+  expect(await recoverCommerceSession(db,old.recoveryCode,now+5)).toBeNull();
+  expect((await recoverCommerceSession(db,restored!.recoveryCode,now+5))?.ownerId).toBe(old.ownerId);
  });
  it("cookie защищена флагами и не допускает инъекций",()=>{
   const token="a".repeat(43);

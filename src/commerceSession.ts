@@ -38,11 +38,7 @@ export async function findCommerceOwner(db:D1Database, sessionToken:string, now:
   return row?.owner_id||null;
 }
 
-/**
- * Одноразовый recovery: все SQL в атомарном D1 batch. Старые сессии отзываются,
- * а пользователю выдаётся новый recovery-код. Не вызывать без защиты от перебора и CSRF.
- * Если ответ потерян после commit, интерфейсу понадобится отдельная процедура восстановления.
- */
+/** Старый код остаётся действительным до подтверждения сохранённого нового кода. */
 export async function recoverCommerceSession(db:D1Database, code:string, now:number):Promise<NewCommerceSession|null> {
   if(!TOKEN.test(code)||!validNow(now))return null;
   const sessionToken=randomToken(),recoveryCode=randomToken();
@@ -50,20 +46,34 @@ export async function recoverCommerceSession(db:D1Database, code:string, now:num
   const expiresAt=now+COMMERCE_SESSION_SECONDS*1000;
   const results=await db.batch([
     db.prepare(`INSERT INTO commerce_sessions(token_hash,owner_id,created_ms,expires_ms)
-      SELECT ?,owner_id,?,? FROM commerce_recovery_codes WHERE code_hash=? AND used_ms IS NULL
-      RETURNING owner_id`).bind(sessionHash,now,expiresAt,oldHash),
-    db.prepare(`UPDATE commerce_recovery_codes SET used_ms=?,used_by_session_hash=?
-      WHERE code_hash=? AND used_ms IS NULL AND EXISTS (SELECT 1 FROM commerce_sessions s WHERE s.token_hash=? AND s.owner_id=commerce_recovery_codes.owner_id)`)
-      .bind(now,sessionHash,oldHash,sessionHash),
+      SELECT ?,owner_id,?,? FROM commerce_recovery_codes WHERE code_hash=? AND used_ms IS NULL RETURNING owner_id`)
+      .bind(sessionHash,now,expiresAt,oldHash),
     db.prepare(`INSERT INTO commerce_recovery_codes(code_hash,owner_id,created_ms)
-      SELECT ?,owner_id,? FROM commerce_recovery_codes WHERE code_hash=? AND used_by_session_hash=?`)
-      .bind(newHash,now,oldHash,sessionHash),
-    db.prepare(`UPDATE commerce_sessions SET revoked_ms=? WHERE owner_id=(SELECT owner_id FROM commerce_recovery_codes WHERE code_hash=? AND used_by_session_hash=?)
-      AND token_hash<>? AND revoked_ms IS NULL`).bind(now,oldHash,sessionHash,sessionHash),
+      SELECT ?,owner_id,? FROM commerce_sessions WHERE token_hash=?`)
+      .bind(newHash,now,sessionHash),
   ]);
   const first=results[0]?.results?.[0] as {owner_id?:unknown}|undefined;
   if(typeof first?.owner_id!=="string")return null;
   return {ownerId:first.owner_id,sessionToken,recoveryCode,expiresAt};
+}
+
+/** Подтверждение происходит лишь после сохранения кода; потерянный ответ безопасно повторить. */
+export async function confirmRecovery(db:D1Database, token:string, code:string, now:number):Promise<boolean> {
+  if(!TOKEN.test(token)||!TOKEN.test(code)||!validNow(now))return false;
+  const sessionHash=await digest("session",token),codeHash=await digest("recovery",code);
+  const [check] = await db.batch([
+    db.prepare(`SELECT s.owner_id FROM commerce_sessions s JOIN commerce_recovery_codes r ON r.owner_id=s.owner_id
+      WHERE s.token_hash=? AND s.revoked_ms IS NULL AND s.expires_ms>? AND r.code_hash=? AND r.used_ms IS NULL`).bind(sessionHash,now,codeHash),
+    db.prepare(`DELETE FROM commerce_recovery_codes WHERE used_ms IS NULL AND code_hash<>? AND owner_id IN
+      (SELECT s.owner_id FROM commerce_sessions s JOIN commerce_recovery_codes r ON r.owner_id=s.owner_id
+       WHERE s.token_hash=? AND s.revoked_ms IS NULL AND s.expires_ms>? AND r.code_hash=? AND r.used_ms IS NULL)`)
+      .bind(codeHash,sessionHash,now,codeHash),
+    db.prepare(`UPDATE commerce_sessions SET revoked_ms=? WHERE token_hash<>? AND revoked_ms IS NULL AND owner_id IN
+      (SELECT s.owner_id FROM commerce_sessions s JOIN commerce_recovery_codes r ON r.owner_id=s.owner_id
+       WHERE s.token_hash=? AND s.revoked_ms IS NULL AND s.expires_ms>? AND r.code_hash=? AND r.used_ms IS NULL)`)
+      .bind(now,sessionHash,sessionHash,now,codeHash),
+  ]);
+  return !!check.results?.length;
 }
 
 /** Для HTTPS-обработчика; хранить токен в JS/localStorage нельзя. */
@@ -72,14 +82,12 @@ export function commerceSessionCookie(token:string, maxAge=COMMERCE_SESSION_SECO
   return `__Host-commerce=${token}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${maxAge}`;
 }
 
-// Replace only the current owner's unused code while their session is still valid.
+// Do not retire a previously saved code until the new code is explicitly confirmed.
 export async function renewRecovery(db:D1Database, token:string, now:number) {
+  if(!TOKEN.test(token)||!validNow(now))return null;
   const hash=await digest("session",token), code=randomToken();
-  const current="SELECT owner_id FROM commerce_sessions WHERE token_hash=? AND revoked_ms IS NULL AND expires_ms>?";
-  const [,insert]=await db.batch([
-    db.prepare("DELETE FROM commerce_recovery_codes WHERE used_ms IS NULL AND owner_id IN ("+current+")").bind(hash,now),
-    db.prepare("INSERT INTO commerce_recovery_codes(code_hash,owner_id,created_ms) SELECT ?,owner_id,? FROM ("+current+")")
-      .bind(await digest("recovery",code),now,hash,now)
-  ]);
-  return insert.meta.changes ? code : null;
+  const result=await db.prepare(`INSERT INTO commerce_recovery_codes(code_hash,owner_id,created_ms)
+    SELECT ?,owner_id,? FROM commerce_sessions WHERE token_hash=? AND revoked_ms IS NULL AND expires_ms>?`)
+    .bind(await digest("recovery",code),now,hash,now).run();
+  return result.meta.changes ? code : null;
 }

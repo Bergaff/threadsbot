@@ -118,7 +118,11 @@ export async function starUpdate(
       order,
     ),
     s(
-      `INSERT OR IGNORE INTO commerce_entitlements SELECT id,id,owner_id,product,author_id,?,strftime('%Y-%m-%dT%H:%M:%fZ',?, '+'||json_extract(terms_json,'$.durationSeconds')||' seconds'),NULL FROM commerce_orders WHERE id=? AND status='paid' AND product NOT IN ('watch','export')`,
+      `INSERT OR IGNORE INTO commerce_entitlements SELECT o.id,o.id,o.owner_id,o.product,o.author_id,?,strftime('%Y-%m-%dT%H:%M:%fZ',
+      CASE WHEN o.product='day' THEN max(?,coalesce((SELECT max(e.expires_at) FROM commerce_entitlements e WHERE e.owner_id=o.owner_id AND e.product='day' AND e.author_id IS o.author_id AND e.revoked_at IS NULL),?)) ELSE ? END,
+      '+'||json_extract(o.terms_json,'$.durationSeconds')||' seconds'),NULL FROM commerce_orders o WHERE o.id=? AND o.status='paid' AND o.product NOT IN ('watch','export')`,
+      now,
+      now,
       now,
       now,
       order,
