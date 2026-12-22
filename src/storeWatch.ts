@@ -1,9 +1,10 @@
+import {cleanStoreSessionRate} from "./storeRateLimit";
 import {markStoreAuthorRestricted} from "./storeRestrictions";
 import type { Env } from "./config";
 import { Telegram, type TelegramUpdate } from "./telegram";
 import { claimWatchLink, inspectWatchLink } from "./commerceWatchLink";
 import { activate, snapshot, addSlot } from "./store";
-import { fetchPublicProfile } from "./threads";
+import { fetchPublicProfile, fetchProfileWithPosts } from "./threads";
 import { Database } from "./db";
 import type { ProfileData } from "./threads";
 
@@ -22,7 +23,7 @@ export async function watchBot(env: Env, u: TelegramUpdate, tg: Telegram) {
   if (track && !c) {
     const a = track[1].toLowerCase();
     const plan = await env.DB.prepare(
-      "SELECT e.owner_id,e.id FROM store_active e JOIN commerce_watch_links l ON l.owner_id=e.owner_id WHERE l.telegram_user_id=? AND e.product='premium'",
+      "SELECT e.owner_id,e.id FROM store_active e JOIN commerce_watch_links l ON l.owner_id=e.owner_id WHERE l.telegram_user_id=? AND e.product='premium' ORDER BY e.expires_at DESC LIMIT 1",
     )
       .bind(uid)
       .first<{ id: string; owner_id: string }>();
@@ -176,6 +177,7 @@ export async function runStore(
   env: Env,
   fetchProfile = fetchPublicProfile,
   tg = new Telegram(env.TELEGRAM_TOKEN),
+  fetchOlder = (author:string) => fetchProfileWithPosts(env,author,100,{browserOnly:true,browserPurpose:"tracking"}),
 ) {
   const db = env.DB,
     now = Date.now(),
@@ -218,16 +220,40 @@ export async function runStore(
     now + 600000,
     now,
   ).all<{ author: string; seen: string }>();
+  let backfillAttempted = false;
   for (const f of due.results) {
     const publicData = await fetchProfile(f.author, { fast: true }).catch(
       () => null,
     );
     if (publicData?.exists === false) await markStoreAuthorRestricted(db,f.author,Date.now());
     if (!publicData?.exists || !publicData.feedPosts?.length) continue;
-    const posts = snapshot(f.author, publicData.feedPosts);
+    let posts = snapshot(f.author, publicData.feedPosts);
     if (!posts.length) continue;
-    const known = new Set<string>(JSON.parse(f.seen || "[]")),
-      gap = known.size > 0 && !posts.some((p) => known.has(p.postId));
+    const seenIds:string[] = JSON.parse(f.seen || "[]");
+    const known = new Set<string>(seenIds);
+    // The first two items may be pinned; they do not prove continuity of the timeline.
+    const anchors = new Set(seenIds.length > 2 ? seenIds.slice(2) : seenIds);
+    let gap = anchors.size > 0 && !posts.some((p) => anchors.has(p.postId));
+    if (gap && !backfillAttempted) {
+      backfillAttempted = true;
+      const older = await fetchOlder(f.author).catch(()=>null);
+      if (older?.status === "access_restricted" || older?.status === "user_not_found") {
+        await markStoreAuthorRestricted(db,f.author,Date.now());
+        continue;
+      }
+      if (older?.status === "ok" && older.data?.source === "browser") {
+        // Recheck anonymously after the browser call; never publish a browser-only
+        // result when the public profile has disappeared or become inaccessible.
+        const verify = await fetchProfile(f.author,{fast:true}).catch(()=>null);
+        if (verify?.exists === false) await markStoreAuthorRestricted(db,f.author,Date.now());
+        if (!verify?.exists || !verify.feedPosts?.length) continue;
+        const extra = snapshot(f.author,older.data.posts || []);
+        const unique = new Map(posts.map(p=>[p.postId,p]));
+        for (const post of extra) if (!unique.has(post.postId)) unique.set(post.postId,post);
+        posts = [...unique.values()].sort((a,b)=>(Date.parse(b.publishedAtUtc || "") || 0)-(Date.parse(a.publishedAtUtc || "") || 0));
+        gap = !posts.some(p=>anchors.has(p.postId));
+      }
+    }
     const jobs = posts
       .filter((p) => !known.has(p.postId) && p.publishedAtUtc)
       .reverse()
@@ -246,8 +272,8 @@ export async function runStore(
         ),
       );
     // Never discard the last overlap anchor when the source returned only a short window.
-    // The public endpoint offers no cursor here: alert subscribers and retry instead of
-    // silently treating the newer window as complete history.
+    // The bounded backfill may fail or not reach the anchor: alert and retry rather
+    // than silently treating the newer window as complete history.
     if (gap) jobs.push(s(
       `INSERT OR IGNORE INTO store_messages(owner,author,code,body,due,created)
        SELECT owner,author,?,'',?,? FROM store_following WHERE author=? AND since<?
@@ -351,6 +377,7 @@ export async function runStore(
   }
 }
 export async function cleanStore(db: D1Database) {
+  await cleanStoreSessionRate(db).catch(()=>{});
   await db.prepare("DELETE FROM store_packs WHERE expires<=?").bind(Date.now()).run().catch(()=>{});
   await db.prepare("DELETE FROM store_funnel WHERE day<date('now','-13 days')").run().catch(()=>{});
   const now = Date.now(),

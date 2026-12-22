@@ -1,3 +1,4 @@
+import {movePremiumSlots,restoreRefundedSlots} from "./storeRenewal";
 import { recordStep } from "./storeFunnel";
 import type { Env } from "./config";
 import type { TelegramUpdate, Telegram } from "./telegram";
@@ -99,6 +100,7 @@ export async function starUpdate(
         now,
         order,
       ),
+      restoreRefundedSlots(db,order),
     ]);
     return true;
   }
@@ -119,7 +121,7 @@ export async function starUpdate(
     ),
     s(
       `INSERT OR IGNORE INTO commerce_entitlements SELECT o.id,o.id,o.owner_id,o.product,o.author_id,?,strftime('%Y-%m-%dT%H:%M:%fZ',
-      CASE WHEN o.product='day' THEN max(?,coalesce((SELECT max(e.expires_at) FROM commerce_entitlements e WHERE e.owner_id=o.owner_id AND e.product='day' AND e.author_id IS o.author_id AND e.revoked_at IS NULL),?)) ELSE ? END,
+      CASE WHEN o.product IN ('day','history','premium') THEN max(?,coalesce((SELECT max(e.expires_at) FROM commerce_entitlements e WHERE e.owner_id=o.owner_id AND e.product=o.product AND e.author_id IS o.author_id AND e.revoked_at IS NULL),?)) ELSE ? END,
       '+'||json_extract(o.terms_json,'$.durationSeconds')||' seconds'),NULL FROM commerce_orders o WHERE o.id=? AND o.status='paid' AND o.product NOT IN ('watch','export')`,
       now,
       now,
@@ -127,6 +129,7 @@ export async function starUpdate(
       now,
       order,
     ),
+    movePremiumSlots(db,order),
     s(
       "UPDATE commerce_orders SET status='fulfilled',updated_at=? WHERE id=? AND status='paid' AND EXISTS(SELECT 1 FROM commerce_entitlements WHERE id=?)",
       now,

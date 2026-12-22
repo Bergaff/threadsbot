@@ -1,3 +1,4 @@
+import {movePremiumSlots,restoreRefundedSlots} from "./storeRenewal";
 import {allowStoreSession} from "./storeRateLimit";
 import {storeAuthorRestricted} from "./storeRestrictions";
 import {readExtras,linkedSubscription} from "./storeReading";
@@ -201,6 +202,7 @@ export async function settle(env: Env, ev: RollyEvent, test: boolean) {
         now,
         order,
       ),
+      restoreRefundedSlots(db,order),
     ]);
   } else if (!paid) {
     await db.batch([
@@ -231,7 +233,7 @@ export async function settle(env: Env, ev: RollyEvent, test: boolean) {
       sql(
         `INSERT OR IGNORE INTO commerce_entitlements
  SELECT o.id,o.id,o.owner_id,o.product,o.author_id,?,strftime('%Y-%m-%dT%H:%M:%fZ',
- CASE WHEN o.product='day' THEN max(?,coalesce((SELECT max(e.expires_at) FROM commerce_entitlements e WHERE e.owner_id=o.owner_id AND e.product='day' AND e.author_id IS o.author_id AND e.revoked_at IS NULL),?)) ELSE ? END,?),NULL
+ CASE WHEN o.product IN ('day','history','premium') THEN max(?,coalesce((SELECT max(e.expires_at) FROM commerce_entitlements e WHERE e.owner_id=o.owner_id AND e.product=o.product AND e.author_id IS o.author_id AND e.revoked_at IS NULL),?)) ELSE ? END,?),NULL
  FROM commerce_orders o WHERE o.id=? AND o.status='paid' AND o.product NOT IN ('watch','export')`,
         now,
         now,
@@ -240,6 +242,7 @@ export async function settle(env: Env, ev: RollyEvent, test: boolean) {
         "+" + terms.durationSeconds + " seconds",
         order,
       ),
+      movePremiumSlots(db,order),
       sql(
         "UPDATE commerce_orders SET status='fulfilled',updated_at=? WHERE id=? AND status='paid' AND EXISTS(SELECT 1 FROM commerce_entitlements WHERE id=?)",
         now,
@@ -295,13 +298,15 @@ export async function addSlot(
       owner,
     ),
     s(
-      `INSERT OR IGNORE INTO store_subs SELECT ?,?,?,0,?,? WHERE (SELECT count(*) FROM store_subs WHERE entitlement=?)<5 AND EXISTS(SELECT 1 FROM store_active WHERE id=? AND owner_id=? AND product='premium')`,
+      `INSERT OR IGNORE INTO store_subs
+       SELECT ?,?,e.id,0,?,? FROM store_active e WHERE e.id=(SELECT id FROM store_active WHERE owner_id=? AND product='premium' ORDER BY expires_at DESC,id DESC LIMIT 1)
+       AND (SELECT count(*) FROM store_subs WHERE entitlement=e.id)<5
+       AND EXISTS(SELECT 1 FROM store_active WHERE id=? AND owner_id=? AND product='premium')`,
       owner,
       author,
-      entitlement,
       now,
       lang,
-      entitlement,
+      owner,
       entitlement,
       owner,
     ),
@@ -329,9 +334,11 @@ export async function activate(
   if (new TextEncoder().encode(data).length > 1500000) return;
   await db.batch([
     s(
-      `INSERT OR IGNORE INTO commerce_entitlements SELECT id,id,owner_id,product,author_id,?,
- strftime('%Y-%m-%dT%H:%M:%fZ',?, '+'||json_extract(terms_json,'$.durationSeconds')||' seconds'),NULL FROM commerce_orders
- WHERE id=? AND author_id=? AND status='paid' AND product IN ('watch','export')`,
+      `INSERT OR IGNORE INTO commerce_entitlements SELECT o.id,o.id,o.owner_id,o.product,o.author_id,?,
+ strftime('%Y-%m-%dT%H:%M:%fZ',CASE WHEN o.product='watch' THEN max(?,coalesce((SELECT max(e.expires_at) FROM commerce_entitlements e WHERE e.owner_id=o.owner_id AND e.product='watch' AND e.author_id IS o.author_id AND e.revoked_at IS NULL),?)) ELSE ? END, '+'||json_extract(o.terms_json,'$.durationSeconds')||' seconds'),NULL FROM commerce_orders o
+ WHERE o.id=? AND o.author_id=? AND o.status='paid' AND o.product IN ('watch','export')`,
+      stamp,
+      stamp,
       stamp,
       stamp,
       order,
@@ -345,7 +352,8 @@ export async function activate(
     ),
     s(
       `INSERT INTO store_subs SELECT owner_id,author_id,id,0,?,json_extract(terms_json,'$.lang') FROM commerce_orders WHERE status='paid' AND product='watch' AND id=? AND author_id=? AND EXISTS(SELECT 1 FROM store_active WHERE id=?)
- ON CONFLICT(owner,author) DO UPDATE SET entitlement=excluded.entitlement,since=excluded.since,paused=0`,
+ ON CONFLICT(owner,author) DO UPDATE SET entitlement=excluded.entitlement
+ WHERE NOT EXISTS(SELECT 1 FROM store_active e WHERE e.id=store_subs.entitlement AND e.product='premium')`,
       now,
       order,
       author,
@@ -429,7 +437,7 @@ export async function storeApi(req: Request, env: Env) {
   const { action, product, author = "" } = body,
     lang = body.lang === "en" ? "en" : "ru";
   if (action === "recover" || (action === "init" && !owner)) {
-    if (!allowStoreSession(req.headers.get("cf-connecting-ip") || "",action,now))
+    if (!await allowStoreSession(db,env.SITE_AUTH_SECRET || "",req.headers.get("cf-connecting-ip") || "",action,now))
       return json({ok:false,error:"rate_limited"},429);
     const newSession =
       action === "recover"
@@ -606,7 +614,7 @@ export async function storeApi(req: Request, env: Env) {
     return fail("refresh_profile");
   if (p === "watch" && !linked) return fail("link_first");
   const existing = await s(
-    "SELECT id,product FROM store_active WHERE owner_id=? AND (product='premium' OR (product=? AND author_id IS ?)) ORDER BY product='premium' DESC",
+    "SELECT id,product FROM store_active WHERE owner_id=? AND (product='premium' OR (product=? AND author_id IS ?)) ORDER BY product='premium' DESC,expires_at DESC",
     owner,
     p,
     bound,
@@ -655,13 +663,13 @@ export async function storeApi(req: Request, env: Env) {
     return fail("too_large");
   if (action !== "buy" || !active.includes(p)) return fail("unavailable");
   if (
-    (existing && !(p === "day" && existing.product === "day" && body.renew === "1") && (p !== "history" || existing.product==="premium" || (await readExtras(db,owner)).reading.paid>0)) ||
+    (existing && !(existing.product === p && body.renew === "1" && ["day","history","watch","premium"].includes(p)) && (p !== "history" || existing.product==="premium" || (await readExtras(db,owner)).reading.paid>0)) ||
     (p === "history" && (await rights(db, owner, author)).all)
   )
     return fail("already_active");
 
   if (
-    p === "watch" &&
+    p === "watch" && body.renew !== "1" &&
     (await s(
       "SELECT 1 FROM store_following WHERE owner=? AND author=?",
       owner,

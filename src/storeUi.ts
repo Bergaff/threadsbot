@@ -214,8 +214,8 @@ window.shopOpen=async function(mode,retry,selected){
  const matchingOrder=order&&(order.currency==='XTR'||lang==='ru'&&!order.eur_cents&&order.currency==='RUB')
  if(matchingOrder){resume(order);continue}
  if(premium&&p==='watch'&&v.linked)button(tr('Использовать Premium','Use Premium'),async()=>{await call('use',{product:p});await shopOpen('account')})
- const dayRenew=p==='day'&&!premium&&v.plans.some(x=>x.product==='day')
- if(premium||!v.active.includes(p)||!dayRenew&&v.plans.some(x=>p==='history'?(x.product==='day'||x.product==='history'&&!x.author_id&&v.reading?.paid!==0):x.product===p&&(!x.author_id||x.author_id===author)))continue
+ const isRenew=['day','history','watch','premium'].includes(p)&&v.plans.some(x=>x.product===p&&(!x.author_id||x.author_id===author))
+ if((premium&&p!=='premium')||!v.active.includes(p)||!isRenew&&v.plans.some(x=>p==='history'?(x.product==='day'||x.product==='history'&&!x.author_id&&v.reading?.paid!==0):x.product===p&&(!x.author_id||x.author_id===author)))continue
  if(v.botSubscription){
    if(p==='watch')button(tr('Следить через подписку Telegram','Track with your Telegram subscription'),()=>window.open('https://t.me/threadsreaderbot?start=track_'+encodeURIComponent(author),'_blank','noopener'))
    continue
@@ -227,10 +227,10 @@ window.shopOpen=async function(mode,retry,selected){
  stopTimer()
  body.replaceChildren()
  line(names[p]+(terms[p].authorBound?' · @'+author:'')).style.fontWeight='700'
- if(p==='history')line(tr('Сначала расходуются бесплатные посты. Кнопка загрузки открывает до 15 дополнительных постов за раз. Повторы в пределах срока бесплатны. Остаток сгорает через 72 часа после оплаты.','Free posts are used first. Each click loads up to 15 extra posts. Rereading is free during the period. Unused posts expire 72 hours after payment.'))
+ if(p==='history')line(tr('Сначала расходуются бесплатные посты. Кнопка загрузки открывает до 15 дополнительных постов за раз. Повторы в пределах срока бесплатны. Остаток действует до окончания срока этого пакета.','Free posts are used first. Each click loads up to 15 extra posts. Rereading is free during the period. Unused posts expire at the end of this pack’s term.'))
  if(p!=='watch')line(tr('До 100 доступных публикаций на профиль, включая первые 30.','Up to 100 available posts per profile, including the first 30.'))
  if(p==='watch'||p==='premium')line(tr('Уведомления о новых публикациях приходят в Telegram. Проверяем примерно раз в 6 часов.','Get new post alerts in Telegram. We check about every 6 hours.'))
- if(dayRenew)line(tr('Новые 24 часа добавятся к окончанию действующих суток.','Another 24 hours will be added after your current day ends.'))
+ if(isRenew)line(tr('Срок добавится к окончанию действующего тарифа. Новые права независимы от прежних.','The duration is added after the current plan expires. The new rights remain independent.'))
  line(tr('Выберите способ оплаты. Без автопродления.','Use Telegram Stars to pay. Your plan works here and in the linked bot.'))
  for(const method of ['web','stars']){
  if(method==='web'&&!card||method==='stars'&&!hasStars)continue
@@ -259,7 +259,7 @@ window.shopOpen=async function(mode,retry,selected){
    }
  }
  if((p==='watch'||method==='stars')&&!v.linked)return await connect(label,p,currency)
- const r=await call('buy',{product:p,method,currency,amountMinor:String(amountMinor),...(dayRenew?{renew:'1'}:{})})
+ const r=await call('buy',{product:p,method,currency,amountMinor:String(amountMinor),...(isRenew?{renew:'1'}:{})})
  if(r.pending){track(p,currency,'blocked');return shopOpen('account')}
  return pay(r,p,label,currency)
  }catch(err){track(p,currency,'error');throw err}
@@ -275,7 +275,7 @@ window.shopOpen=async function(mode,retry,selected){
  call('metric',{product:p,event:'view'}).catch(()=>{})
  const price=card?money(terms[p].amountMinor,'RUB'):money(v.stars[p],'XTR')
  const title=p==='day'&&mode==='comments'?tr('Все комментарии и профили · 24 ч','All comments and profiles · 24h'):names[p]
- const plan=button((dayRenew?tr('Продлить · ','Renew · '):'')+title+' · '+price,()=>{call('metric',{product:p,event:'select'}).catch(()=>{});methods()})
+ const plan=button((isRenew?tr('Продлить · ','Renew · '):'')+title+' · '+price,()=>{call('metric',{product:p,event:'select'}).catch(()=>{});methods()})
  plan.dataset.plan=p
  if((mode==='history'&&p==='history')||(mode==='comments'&&p==='day')||mode==='watch')plan.classList.add('btn-sharp-primary')
  }

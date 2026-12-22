@@ -300,8 +300,27 @@ it('offers explicit day renewal and sends the renewal flag',async()=>{
   await (window as any).shopOpen('prices');
   const day=modal.querySelector<HTMLButtonElement>('[data-plan=day]')!;
   expect(day.textContent).toContain('Продлить');day.click();
-  expect(modal.textContent).toContain('добавятся к окончанию');
+  expect(modal.textContent).toContain('добавится к окончанию');
   modal.querySelector<HTMLButtonElement>('[data-stars=day]')!.click();
   await vi.waitFor(()=>expect(calls.find(x=>x.action==='buy')).toMatchObject({product:'day',renew:'1',method:'stars'}));
+ }finally{document.body.replaceChildren();delete (window as any).shopOpen;delete (window as any).shopInit;}
+});
+
+it.each(['history','watch','premium'] as const)('offers explicit %s renewal without hiding its price',async(product)=>{
+ const {storePanel}=await import('../src/storeUi');
+ const [markup,js]=storePanel('author','ru').split('<script>');document.body.innerHTML=markup;
+ const modal=document.querySelector('dialog')!;modal.showModal=()=>{modal.open=true};
+ const calls:any[]=[];
+ const fetch=vi.fn(async(_:string,init:RequestInit)=>{
+  const data=JSON.parse(String(init.body));calls.push(data);
+  return {json:async()=>data.action==='buy'?{ok:true,sent:true,order:'xshop_renew'}:{ok:true,active:[product],web:[],stars:{[product]:90},plans:[{product,author_id:product==='watch'?'author':null,expires_at:new Date(Date.now()+86400000).toISOString()}],orders:[],linked:true}};
+ });
+ new Function('fetch',js.split('</script>')[0])(fetch);
+ try{
+  await (window as any).shopOpen('prices');
+  const plan=modal.querySelector<HTMLButtonElement>(`[data-plan=${product}]`)!;
+  expect(plan.textContent).toContain('Продлить');plan.click();
+  modal.querySelector<HTMLButtonElement>(`[data-stars=${product}]`)!.click();
+  await vi.waitFor(()=>expect(calls.find(x=>x.action==='buy')).toMatchObject({product,renew:'1',method:'stars'}));
  }finally{document.body.replaceChildren();delete (window as any).shopOpen;delete (window as any).shopInit;}
 });

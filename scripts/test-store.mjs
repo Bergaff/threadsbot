@@ -224,13 +224,29 @@ await s("DELETE FROM subscriptions WHERE user_id=789").run()
 check(!(await rights(db,starSession.ownerId,'a')).all,'bot expiration')
 // A short source window must not erase the previous overlap anchor or hide a gap.
 await s("UPDATE store_feeds SET seen=?,due=0 WHERE author='author'",JSON.stringify(['old-anchor'])).run()
-await runStore(env,async()=>({exists:true,feedPosts:[{id:'newgap',date:new Date(Date.now()+1000).toISOString(),text:'new'}]}),tg)
+await runStore(env,async()=>({exists:true,feedPosts:[{id:'newgap',date:new Date(Date.now()+1000).toISOString(),text:'new'}]}),tg,async()=>({status:'service_error',data:null}))
 const gaprow=await s("SELECT seen,gap FROM store_feeds WHERE author='author'").first()
 check(gaprow.gap===1&&JSON.parse(gaprow.seen)[0]==='old-anchor','gap retains anchor')
 check(!!await s("SELECT id FROM store_messages WHERE author='author' AND code='gap:old-anchor'").first(),'gap warning queued')
 await s("UPDATE store_feeds SET due=0 WHERE author='author'").run()
+const backfillDate=new Date(Date.now()+1000).toISOString()
+await runStore(env,async()=>({exists:true,feedPosts:[{id:'newgap',date:backfillDate,text:'new'}]}),tg,
+ async()=>({status:'ok',data:{source:'browser',posts:[{id:'newgap',date:backfillDate,text:'new'},{id:'missed-post',date:backfillDate,text:'missed'},{id:'old-anchor',date:backfillDate,text:'old'}]}}))
+check(!!await s("SELECT id FROM store_messages WHERE author='author' AND code='missed-post'").first(),'backfill queues missed posts')
+check((await s("SELECT gap FROM store_feeds WHERE author='author'").first()).gap===0,'backfill restores overlap')
+// Repeat with a gap again before checking normal source recovery.
+await s("UPDATE store_feeds SET seen=?,gap=1 WHERE author='author'",JSON.stringify(['old-anchor'])).run()
+
+await s("UPDATE store_feeds SET due=0 WHERE author='author'").run()
 await runStore(env,async()=>({exists:true,feedPosts:[{id:'newgap',date:new Date(Date.now()+1000).toISOString(),text:'new'},{id:'old-anchor',date:new Date(Date.now()-1000).toISOString(),text:'old'}]}),tg)
 check((await s("SELECT gap FROM store_feeds WHERE author='author'").first()).gap===0,'gap clears only on overlap')
+await s("UPDATE store_feeds SET seen=?,due=0 WHERE author='author'",JSON.stringify(['private-anchor'])).run()
+let publicChecks=0
+await runStore(env,async()=>++publicChecks===1?({exists:true,feedPosts:[{id:'public-post',date:backfillDate,text:'public'}]}):({exists:false}),tg,
+ async()=>({status:'ok',data:{source:'browser',posts:[{id:'secret-post',date:backfillDate,text:'secret'},{id:'private-anchor',date:backfillDate,text:'old'}]}}))
+check(!(await s("SELECT id FROM store_messages WHERE code='secret-post'").first()),'no browser-only private backfill')
+check(!!await s("SELECT value FROM bot_state WHERE scope='store_author:author' AND state_key='store_author_restricted'").first(),'privacy restriction persisted')
+
 // Independent day orders extend from the latest unrefunded expiry, including across providers.
 const dayTerms=commerceTermsSnapshot('day')
 const dayOrder=async(id,payment)=>{
@@ -257,6 +273,74 @@ check(Date.parse(ce.expires_at)-Date.parse(be.expires_at)===86400000,'Stars exte
 await settle(env,{...bevent,status:'refunded'},false)
 check((await s("SELECT revoked_at FROM commerce_entitlements WHERE id='day_renew_b'").first()).revoked_at,'refunded order revoked')
 check(!(await s("SELECT revoked_at FROM commerce_entitlements WHERE id='xshop_day_renew_star'").first()).revoked_at,'other renewal remains')
+// Renewal and refund independence across products and providers.
+const ruser=await createCommerceSession(db,Date.now())
+await s("INSERT INTO commerce_watch_links VALUES(?,?,?)",ruser.ownerId,998,Date.now()).run()
+const makeOrder=async(p,id,author=null,currency='RUB')=>{
+ const terms=commerceTermsSnapshot(p),amount=currency==='XTR'?90:terms.amountMinor
+ await s("INSERT INTO commerce_orders VALUES(?,?,?,?,?,?,?,?,?,?,?)",id,ruser.ownerId,p,amount,currency,terms.policyVersion,JSON.stringify({...terms,lang:'ru'}),author,'pending',now,now).run()
+ if(currency==='XTR'){
+   const msg={message:{from:{id:998},successful_payment:{invoice_payload:id,telegram_payment_charge_id:'charge-'+id,currency:'XTR',total_amount:amount}}}
+   await starUpdate(env,msg,tg)
+   return {star:msg.message.successful_payment}
+ }
+ await s("INSERT INTO store_invoices VALUES(?,?,?)",id,'pay-'+id,'terminal').run()
+ const event={order_id:id,payment_id:'pay-'+id,status:'paid',currency:'RUB',amount:String(amount/100)}
+ await settle(env,event,false)
+ return {event}
+}
+const expiry=async id=>(await s("SELECT expires_at FROM commerce_entitlements WHERE id=?",id).first()).expires_at
+const mini1=await makeOrder('history','mini_renew_1'),mini2=await makeOrder('history','mini_renew_2')
+check(Date.parse(await expiry('mini_renew_2'))-Date.parse(await expiry('mini_renew_1'))===259200000,'Mini extends 72h')
+check((await readExtras(db,ruser.ownerId)).reading.paid===300,'Mini grants both independent packs')
+await settle(env,{...mini2.event,status:'refunded'},false)
+check((await readExtras(db,ruser.ownerId)).reading.paid===150,'Mini refund revokes only one pack')
+const premium1=await makeOrder('premium','premium_renew_1')
+const renewPosts=snapshot('prem_author',[{id:'prem-post',text:'ok'}])
+check(await (await import('./src/store')).addSlot(db,ruser.ownerId,'prem_author','premium_renew_1','ru',renewPosts),'premium slot')
+await s("UPDATE store_subs SET paused=1,since=? WHERE owner=? AND author='prem_author'",1234,ruser.ownerId).run()
+const premium2=await makeOrder('premium','xshop_premium_renew_2',null,'XTR')
+check(Date.parse(await expiry('xshop_premium_renew_2'))-Date.parse(await expiry('premium_renew_1'))===2592000000,'premium Stars extends card')
+let sub=await s("SELECT entitlement,paused,since FROM store_subs WHERE owner=? AND author='prem_author'",ruser.ownerId).first()
+check(sub.entitlement==='xshop_premium_renew_2'&&sub.paused===1&&sub.since===1234,'premium renewal preserves slot state')
+for(let i=0;i<4;i++){
+ const a='prem_extra_'+i
+ check(await (await import('./src/store')).addSlot(db,ruser.ownerId,a,'premium_renew_1','ru',snapshot(a,[{id:'post'+i,text:'ok'}])),'stale premium reference uses newest right')
+}
+check(!(await (await import('./src/store')).addSlot(db,ruser.ownerId,'prem_extra_5','premium_renew_1','ru',snapshot('prem_extra_5',[{id:'post5',text:'ok'}]))),'premium total limited to five across renewal')
+check((await s("SELECT count(*) n FROM store_subs WHERE owner=? AND entitlement='xshop_premium_renew_2'",ruser.ownerId).first()).n===5,'all slots bound to latest entitlement')
+
+await starUpdate(env,{message:{from:{id:998},refunded_payment:premium2.star}},tg)
+sub=await s("SELECT entitlement,paused,since FROM store_subs WHERE owner=? AND author='prem_author'",ruser.ownerId).first()
+check(sub.entitlement==='premium_renew_1'&&sub.paused===1&&sub.since===1234,'premium refund restores prior right')
+const watch1=await makeOrder('watch','watch_renew_1','watchauthor')
+const watchPosts=snapshot('watchauthor',[{id:'watch-post',text:'ok'}])
+await activate(db,'watch_renew_1',watchPosts)
+await s("UPDATE store_subs SET paused=1,since=? WHERE owner=? AND author='watchauthor'",2345,ruser.ownerId).run()
+const watch2=await makeOrder('watch','watch_renew_2','watchauthor')
+await activate(db,'watch_renew_2',watchPosts)
+check(Date.parse(await expiry('watch_renew_2'))-Date.parse(await expiry('watch_renew_1'))===2592000000,'watch extends 30 days')
+sub=await s("SELECT entitlement,paused,since FROM store_subs WHERE owner=? AND author='watchauthor'",ruser.ownerId).first()
+check(sub.entitlement==='watch_renew_2'&&sub.paused===1&&sub.since===2345,'watch renewal preserves state')
+await settle(env,{...watch2.event,status:'refunded'},false)
+sub=await s("SELECT entitlement,paused,since FROM store_subs WHERE owner=? AND author='watchauthor'",ruser.ownerId).first()
+check(sub.entitlement==='watch_renew_1'&&sub.paused===1&&sub.since===2345,'watch refund restores prior right')
+for (const [p,uid,amount] of [['history',901,20],['premium',902,90],['watch',903,60]]) {
+ const owner=await createCommerceSession(db,Date.now()),t=commerceTermsSnapshot(p),id='route_initial_'+p,author=p==='watch'?'routeauthor':null
+ await s("INSERT INTO commerce_watch_links VALUES(?,?,?)",owner.ownerId,uid,Date.now()).run()
+ await s("INSERT INTO commerce_orders VALUES(?,?,?,?,?,?,?,?,?,?,?)",id,owner.ownerId,p,t.amountMinor,'RUB',t.policyVersion,JSON.stringify({...t,lang:'ru'}),author,'pending',now,now).run()
+ await s("INSERT INTO store_invoices VALUES(?,?,?)",id,'pay-'+id,'terminal').run()
+ await settle(env,{order_id:id,payment_id:'pay-'+id,status:'paid',currency:'RUB',amount:String(t.amountMinor/100)},false)
+ if(author){
+  await activate(db,id,snapshot(author,[{id:'routepost',text:'test'}]))
+  await s("INSERT OR REPLACE INTO cache VALUES(?,?,?,?,?)",author,'web_profile',0,JSON.stringify({profile:{username:author},posts:[{id:'routepost',text:'test',author}]}),new Date().toISOString()).run()
+ }
+ const buyRenew=renew=>storeApi(new Request('https://x.test/store/api',{method:'POST',headers:{cookie:commerceSessionCookie(owner.sessionToken).split(';')[0],origin:'https://x.test','Content-Type':'application/json'},body:JSON.stringify({action:'buy',product:p,author:author||'',method:'stars',currency:'XTR',amountMinor:String(amount),lang:'ru',...(renew?{renew:'1'}:{})})}),{...starEnv,STORE_PRODUCTS:'history,premium,watch'})
+ check((await (await buyRenew(false)).json()).error==='already_active','explicit renewal required '+p)
+ check((await buyRenew(true)).ok,'renewal checkout '+p)
+}
+
+
 
 
 return Response.json({ok:true})
@@ -305,9 +389,9 @@ const mf = new Miniflare(
       }
       const body = await request.json();
       if (request.url==="https://api.telegram.org/bottest/sendInvoice") {
-        assert.equal(body.chat_id,789);
+        assert.ok([789,901,902,903].includes(body.chat_id));
         assert.equal(body.currency,"XTR");
-        assert.ok([20,30].includes(body.prices[0].amount));
+        assert.ok([20,30,60,90].includes(body.prices[0].amount));
         assert.match(body.payload,/^xshop_/);
         return Response.json({ok:true,result:{message_id:123}});
       }
