@@ -2227,6 +2227,14 @@ export function renderHomePage(
 
   <script>
     var currentLang = "${lang}";
+    function recordUsage(kind,author,count) {
+      try {
+        if (navigator.webdriver) return;
+        var body=JSON.stringify({kind:kind,author:author||'',count:count||1});
+        if(navigator.sendBeacon) navigator.sendBeacon('/api/usage',body);
+        else fetch('/api/usage',{method:'POST',body:body,keepalive:true}).catch(function(){});
+      } catch(e) {}
+    }
     (function confirmRealBrowser() {
       // Подтверждение для статистики: страницу открыл настоящий браузер с JS (роботы обычно JS не выполняют)
       try {
@@ -2271,6 +2279,7 @@ export function renderHomePage(
       var input = document.getElementById('heroSearchInput');
       var parsed = parseInput(input.value);
       if (parsed) {
+        recordUsage('search');
         if (parsed.postId) {
           window.location.href = '/@' + encodeURIComponent(parsed.username) + '/post/' + encodeURIComponent(parsed.postId) + (currentLang === 'en' ? '?lang=en' : '');
         } else {
@@ -2285,6 +2294,7 @@ export function renderHomePage(
       var input = document.getElementById('navSearchInput');
       var parsed = parseInput(input.value);
       if (parsed) {
+        recordUsage('search');
         if (parsed.postId) {
           window.location.href = '/@' + encodeURIComponent(parsed.username) + '/post/' + encodeURIComponent(parsed.postId) + (currentLang === 'en' ? '?lang=en' : '');
         } else {
@@ -2796,6 +2806,14 @@ export function renderProfilePage(
   <script>
     var currentUsername = "${esc(cleanUser)}";
     var currentLang = "${lang}";
+    function recordUsage(kind,author,count) {
+      try {
+        if (navigator.webdriver) return;
+        var body=JSON.stringify({kind:kind,author:author||'',count:count||1});
+        if(navigator.sendBeacon) navigator.sendBeacon('/api/usage',body);
+        else fetch('/api/usage',{method:'POST',body:body,keepalive:true}).catch(function(){});
+      } catch(e) {}
+    }
     (function confirmRealBrowser() {
       // Подтверждение для статистики: страницу открыл настоящий браузер с JS (роботы обычно JS не выполняют)
       try {
@@ -2804,6 +2822,7 @@ export function renderProfilePage(
         else fetch('/api/hit', { method: 'POST', keepalive: true });
       } catch (e) {}
     })();
+    var autoOpenComments = false;
     var isLoaded = ${hasData ? "true" : "false"};
     var isStale = ${isStale ? "true" : "false"};
     var historyAvailable = false;
@@ -3023,8 +3042,11 @@ export function renderProfilePage(
         return;
       }
       box.style.display = 'block';
-
-      if (box.dataset.loaded) return;
+      if((typeof autoOpenComments==='undefined' || !autoOpenComments) && typeof recordUsage==='function')recordUsage('thread');
+      if (box.dataset.loaded) {
+        if(box._allComments && typeof recordUsage==='function')recordUsage('comments','',Math.min(box._shownCount || 10,box._allComments.length));
+        return;
+      }
 
       loadCommentsForPost(username, idx, false);
     }
@@ -3082,6 +3104,7 @@ export function renderProfilePage(
             box.dataset.loaded = 'true';
             box._allComments = data.comments;
             box._shownCount = 10;
+            if(typeof recordUsage==='function')recordUsage('comments','',Math.min(10,data.comments.length));
             // Threads отдал заметно меньше, чем показывает счётчик: честно пишем об этом (pr86)
             box._partialOf = data.partial ? (Number(data.expected) || 0) : 0;
             box._partialUnknown = Boolean(data.partial && !box._partialOf);
@@ -3215,7 +3238,10 @@ export function renderProfilePage(
     function showMoreLocalComments(idx) {
       var box = document.getElementById('comments-' + idx);
       if (!box || !box._allComments) return;
+      var beforeShown=Math.min(box._shownCount || 10,box._allComments.length);
       box._shownCount = (box._shownCount || 10) + 15;
+      var addedShown=Math.min(box._shownCount,box._allComments.length)-beforeShown;
+      if(addedShown>0 && typeof recordUsage==='function')recordUsage('comments','',addedShown);
       renderCommentsList(box, idx, currentUsername);
     }
 
@@ -3251,7 +3277,7 @@ export function renderProfilePage(
           if (el) {
             el.scrollIntoView({ behavior: 'smooth', block: 'center' });
             var btn = el.querySelector('.comment-btn');
-            if (btn) btn.click();
+            if (btn) { autoOpenComments=true; try { btn.click(); } finally { autoOpenComments=false; } }
           }
         }, 350);
       }
@@ -3266,12 +3292,14 @@ export function renderProfilePage(
       var postRegex = new RegExp('(?:threads\\\\.(?:com|net)/)?@?([A-Za-z0-9._]+)/post/([A-Za-z0-9._-]+)', 'i');
       var postMatch = clean.match(postRegex);
       if (postMatch) {
+        recordUsage('search');
         window.location.href = '/@' + encodeURIComponent(postMatch[1]) + '/post/' + encodeURIComponent(postMatch[2]) + (currentLang === 'en' ? '?lang=en' : '');
         return;
       }
       var userRegex = new RegExp('(?:threads\\\\.(?:com|net)/)?@?([A-Za-z0-9._]+)', 'i');
       var userMatch = clean.match(userRegex);
       if (userMatch) {
+        recordUsage('search');
         window.location.href = '/@' + encodeURIComponent(userMatch[1]) + (currentLang === 'en' ? '?lang=en' : '');
       }
     }
@@ -3531,6 +3559,7 @@ export function renderProfilePage(
     }
     function loadMorePosts() {
       if (moreBusy || moreExhausted) return;
+      if(typeof recordUsage==='function')recordUsage('more',currentUsername);
       if(readingReset && readingReset<=Date.now())historyAvailable=false;
       if (historyAvailable && window.shopOpen) { window.shopOpen('history'); return; }
       moreBusy = true;
@@ -3767,6 +3796,7 @@ export function renderPrivacyPage(lang: Lang = "ru", origin = "https://threadsvi
     <p>- Requested URL path and timestamp of access.</p>
     <p>Technical log entries are automatically purged on a scheduled rolling basis.</p>
 
+    <p>For aggregate site-usage statistics we record searches, opened reply threads, counts of displayed comments and requests for more posts. A pseudonymous identifier derived from technical request data rotates every seven days; searched profile names and comment text are not saved in these events. These events are retained for up to approximately seven days and are used only in aggregate.</p>
     <h2>4. Cookies and Local Storage</h2>
     <p>The Service uses strictly necessary technical cookies and client-side LocalStorage:</p>
     <p>- Interface theme preference (light or dark mode, stored in LocalStorage);</p>
@@ -3809,6 +3839,7 @@ export function renderPrivacyPage(lang: Lang = "ru", origin = "https://threadsvi
     <p>- Запрашиваемый URL-адрес и метку времени обращения.</p>
     <p>Технические логи хранятся временно и регулярно удаляются в автоматическом режиме.</p>
 
+    <p>Для сводной статистики сайта учитываются поиски, открытые ветки, число показанных комментариев и нажатия загрузки постов. Псевдонимный идентификатор из технических данных меняется каждые семь дней; имена искомых профилей и тексты комментариев в этих событиях не сохраняются. События хранятся примерно до семи дней и используются только в сводной статистике.</p>
     <h2>4. Файлы Cookie и локальное хранилище</h2>
     <p>Сервис использует исключительно технические файлы cookie и данные локального хранилища браузера (LocalStorage):</p>
     <p>- Сохранение цветовой темы интерфейса (светлая или темная, в LocalStorage);</p>

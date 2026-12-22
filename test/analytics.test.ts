@@ -157,3 +157,20 @@ describe("Database.siteTruth aggregation", () => {
     expect(t.accounts.fer.ok).toBe(3);
   });
 });
+
+describe('usage endpoint',()=>{
+ it('accepts same-origin events without storing profile names and rejects foreign or malformed requests',async()=>{
+  const worker=(await import('../src/index')).default;
+  const {env,rows}=captureEnv({SITE_AUTH_SECRET:'test-key'} as any);
+  const pending:Promise<unknown>[]=[];
+  const ctx={waitUntil:(p:Promise<unknown>)=>pending.push(p),passThroughOnException(){}} as any;
+  const request=(origin:string,body:string)=>new Request('https://example.test/api/usage',{method:'POST',headers:{origin,'user-agent':CHROME,'cf-connecting-ip':'192.0.2.40'},body});
+  expect((await worker.fetch(request('https://foreign.test','{}'),env,ctx)).status).toBe(403);
+  expect((await worker.fetch(request('https://example.test','broken'),env,ctx)).status).toBe(400);
+  expect((await worker.fetch(request('https://example.test',JSON.stringify({kind:'more',author:'sampleauthor'})),env,ctx)).status).toBe(204);
+  await Promise.all(pending);
+  const event=rows.find(r=>r.type==='web_usage')!;
+  expect(event).toBeDefined();expect(event.data).not.toContain('sampleauthor');expect(event.data).not.toContain('192.0.2.40');
+  expect(JSON.parse(event.data)).toMatchObject({k:'more',n:1});
+ });
+});

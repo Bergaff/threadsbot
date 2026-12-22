@@ -253,3 +253,30 @@ export function percentile(sorted: number[], p: number): number {
   const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
   return sorted[idx];
 }
+
+/** Seven-day rotating, pseudonymous identifier; no raw address or persistent cookie. */
+async function usageVisitor(request: Request, env: Env): Promise<string|null> {
+  const ip=request.headers.get('cf-connecting-ip');
+  const salt=env.SITE_AUTH_SECRET || env.WEBHOOK_SECRET || env.TELEGRAM_TOKEN;
+  if(!ip || !salt)return null;
+  const ua=request.headers.get('user-agent') || '';
+  const week=Math.floor(Date.now()/(7*86400000));
+  return (await sha256Hex(`usage-v1|${week}|${salt}|${ip}|${ua}`)).slice(0,24);
+}
+export async function trackUsageVisit(env:Env,request:Request):Promise<void>{
+  if(classifyTraffic(request.headers.get('user-agent')||'').kind!=='human')return;
+  const vid=await usageVisitor(request,env);
+  if(vid)await insertEvents(env,[["web_usage_visit",vid]]);
+}
+export async function trackUsage(env:Env,request:Request,data:{kind?:unknown;author?:unknown;count?:unknown}):Promise<boolean>{
+  if(classifyTraffic(request.headers.get('user-agent')||'').kind!=='human')return false;
+  const {kind,author,count}=data;
+  if(!['search','thread','comments','more'].includes(String(kind)))return false;
+  if(kind==='more' && (typeof author!=='string' || !/^[a-z0-9._]{1,30}$/i.test(author)))return false;
+  if(kind==='comments' && (!Number.isInteger(count) || Number(count)<1 || Number(count)>100))return false;
+  const vid=await usageVisitor(request,env);
+  if(!vid)return false;
+  const profile=kind==='more' ? (await sha256Hex(`usage-profile|${vid}|${String(author).toLowerCase()}`)).slice(0,24) : '-';
+  await insertEvents(env,[["web_usage",JSON.stringify({v:vid,k:kind,p:profile,n:kind==='comments'?count:1})]]);
+  return true;
+}

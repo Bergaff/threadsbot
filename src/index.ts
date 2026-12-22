@@ -30,7 +30,7 @@ import { canonicalHostRedirect } from "./canonicalHost";
 import { rtbEnabled } from "./rtb";
 import { getMaintenance, isMaintenanceGated, maintenanceApiResponse, renderMaintenancePage, syncMaintenance } from "./maintenance";
 import { detectBotType, mergePostLists } from "./profile";
-import { classifyTraffic, trackJsBeacon, trackRequest, trackScrape, type PageKind, type TrafficClass } from "./analytics";
+import { classifyTraffic, trackJsBeacon, trackRequest, trackScrape, trackUsage, trackUsageVisit, type PageKind, type TrafficClass } from "./analytics";
 import {
   detectLanguage,
   esc,
@@ -659,9 +659,24 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     // Beacon: страница выполнила JS в браузере - подтверждённый живой посетитель
     if (url.pathname === "/api/hit") {
       if (request.method === "POST" && !(await verifyAdmin(request, env))) {
-        ctx.waitUntil(trackJsBeacon(env, request).catch(() => false));
+        ctx.waitUntil(Promise.all([trackJsBeacon(env, request),trackUsageVisit(env,request)]).catch(() => {}));
       }
       return new Response(null, { status: 204, headers: { "cache-control": "no-store" } });
+    }
+
+    if (url.pathname === "/api/usage") {
+      if (request.method !== "POST" || (request.headers.get("origin") !== url.origin && request.headers.get("sec-fetch-site") !== "same-origin"))
+        return new Response(null,{status:403,headers:{"cache-control":"no-store"}});
+      const usageIp=request.headers.get("cf-connecting-ip");
+      if(usageIp && !checkScraperRateLimit(usageIp+":usage",180,300000).allowed)
+        return new Response(null,{status:429,headers:{"cache-control":"no-store"}});
+      if (Number(request.headers.get("content-length") || 0)>512) return new Response(null,{status:413});
+      const text=await request.text();
+      if(text.length>512) return new Response(null,{status:413});
+      let value:unknown; try {value=JSON.parse(text)} catch {return new Response(null,{status:400});}
+      if(!value || typeof value!=="object" || Array.isArray(value))return new Response(null,{status:400});
+      if (!(await verifyAdmin(request,env))) ctx.waitUntil(trackUsage(env,request,value).catch(()=>false));
+      return new Response(null,{status:204,headers:{"cache-control":"no-store"}});
     }
 
     async function checkPremiumUser(req: Request, e: Env): Promise<{ isPremium: boolean; newAuthCookie?: string }> {
