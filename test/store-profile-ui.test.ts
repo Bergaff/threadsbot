@@ -324,3 +324,43 @@ it.each(['history','watch','premium'] as const)('offers explicit %s renewal with
   await vi.waitFor(()=>expect(calls.find(x=>x.action==='buy')).toMatchObject({product,renew:'1',method:'stars'}));
  }finally{document.body.replaceChildren();delete (window as any).shopOpen;delete (window as any).shopInit;}
 });
+
+it("guides English Stars checkout through linking, invoice and payment confirmation",async()=>{
+ const {storePanel}=await import("../src/storeUi");
+ const [markup,js]=storePanel("author","en").split("<script>");
+ document.body.innerHTML=markup;
+ const modal=document.querySelector("dialog")!;
+ modal.showModal=()=>{modal.open=true};
+ let linked=false, paid=false;
+ const calls:string[]=[];
+ const fetch=vi.fn(async(_:string,init:RequestInit)=>{
+   const {action}=JSON.parse(String(init.body)); calls.push(action);
+   if(action==="link")return {json:async()=>({ok:true,startParameter:"test"})};
+   if(action==="confirm"){linked=true;return {json:async()=>({ok:true})}}
+   if(action==="buy")return {json:async()=>({ok:true,sent:true,order:"xshop_test"})};
+   return {json:async()=>({ok:true,linked,plans:[],orders:paid?[{id:"xshop_test",status:"paid"}]:[],active:["day"],stars:{day:30},web:[]})};
+ });
+ new Function("fetch",js.split("</script>")[0])(fetch);
+ const click=(text:string)=>Array.from(modal.querySelectorAll("button")).find(b=>b.textContent?.includes(text))!.click();
+ try{
+   await (window as any).shopOpen("prices");
+   expect(modal.textContent).not.toContain("Connect Telegram");
+   click("All profiles and comments");
+   expect(modal.textContent).toContain("Continue to connect Telegram");
+   expect(Array.from(modal.querySelectorAll("button")).some(b=>b.textContent==="My purchases")).toBe(false);
+   click("Continue to connect Telegram");
+   await vi.waitFor(()=>expect(modal.textContent).toContain("6-digit code"));
+   expect(modal.querySelector("details")?.textContent).toContain("Get a new link");
+   modal.querySelector<HTMLInputElement>("input")!.value="123456";
+   click("Confirm code");
+   await vi.waitFor(()=>expect(modal.querySelector('[data-stars="day"]')?.textContent).toContain("Pay with Telegram Stars"));
+   expect(calls).not.toContain("buy");
+   click("Pay with Telegram Stars");
+   await vi.waitFor(()=>expect(modal.textContent).toContain("Open Telegram invoice"));
+   expect(modal.textContent).toContain("Return to this tab");
+   expect(Array.from(modal.querySelectorAll("button")).some(b=>b.textContent==="My purchases")).toBe(false);
+   paid=true; click("Check payment");
+   await vi.waitFor(()=>expect(modal.textContent).toContain("Paid. Preparing your purchase."));
+   expect(calls.filter(c=>c==="buy")).toHaveLength(1);
+ }finally{sessionStorage.clear();delete (window as any).shopOpen;delete (window as any).shopInit;document.body.replaceChildren()}
+});

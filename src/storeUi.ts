@@ -82,7 +82,7 @@ window.shopOpen=async function(mode,retry,selected){
  body.replaceChildren()
  const key='watch:'+author
  if(v.botSubscription)line(tr('Подписка Telegram действует и на сайте до ','Telegram subscription active on the website until ')+when(v.botSubscription.expires_at))
- if(!v.linked&&['account','prices','watch'].includes(mode))button(tr('Связать с Telegram','Connect Telegram'),()=>connect('Telegram'))
+ if(!v.linked&&(mode==='account'||lang==='ru'&&['prices','watch'].includes(mode)))button(tr('Связать с Telegram','Connect Telegram'),()=>connect('Telegram'))
 
  if(mode==='comments'){
    line(tr('Сегодня вы открыли 5 бесплатных веток. Их можно читать повторно.','You opened 5 free threads today. You can still read them again.'))
@@ -118,8 +118,8 @@ window.shopOpen=async function(mode,retry,selected){
  if(!r.sent){track(p,currency,'redirect');location.assign(r.url);return}
  body.replaceChildren()
  line(label)
- line(tr('Откройте счёт в чате с ботом. Он действует 15 минут с момента создания. После оплаты вернитесь сюда.','Open the invoice in the bot chat within 15 minutes of creation. Return here after paying.'))
- const a=document.createElement('a');a.href='https://t.me/threadsreaderbot';a.onclick=()=>track(p,currency,'redirect');a.target='_blank';a.rel='noopener noreferrer';a.className='btn-sharp';a.textContent=tr('Открыть бота','Open bot');body.appendChild(a)
+ line(tr('Откройте счёт в чате с ботом. Он действует 15 минут с момента создания. После оплаты вернитесь сюда.','1. Open Telegram and pay the invoice in the bot chat within 15 minutes. 2. Return to this tab and select Check payment.'))
+ const a=document.createElement('a');a.href='https://t.me/threadsreaderbot';a.onclick=()=>track(p,currency,'redirect');a.target='_blank';a.rel='noopener noreferrer';a.className='btn-sharp';a.textContent=tr('Открыть бота','Open Telegram invoice');body.appendChild(a)
  const state=line('')
  button(tr('Проверить оплату','Check payment'),async()=>{
    const status=(await call('status')).orders.find(o=>o.id===r.order)?.status
@@ -131,7 +131,7 @@ window.shopOpen=async function(mode,retry,selected){
    else if(status==='pending'||status==='created')state.textContent=tr('Ожидаем подтверждение Telegram.','Waiting for Telegram confirmation.')
    else await shopOpen('account')
  })
- button(tr('Мои покупки','My purchases'),()=>shopOpen('account'))
+ if(lang==='ru')button('Мои покупки',()=>shopOpen('account'))
  }
  function orderPrice(o){
    if(lang==='en'&&o.currency!=='XTR')return 'Previous card order'
@@ -197,11 +197,12 @@ window.shopOpen=async function(mode,retry,selected){
    stopTimer()
    body.replaceChildren()
    line(label)
-   line(tr('Откройте бота, нажмите «Старт» и подтвердите привязку. Вернитесь в эту вкладку и введите 6 цифр из бота. Привязка бесплатна.','Open the bot, tap Start and confirm linking. Return to this tab and enter the six digits from the bot. Linking is free.'))
+   line(tr('Откройте бота, нажмите «Старт» и подтвердите привязку. Вернитесь в эту вкладку и введите 6 цифр из бота. Привязка бесплатна.','First, connect Telegram (free): 1. Open Telegram, tap Start and confirm linking. 2. Return to this tab and enter the 6-digit code. 3. Select Confirm code, then select Pay with Telegram Stars to receive your invoice.'))
    const a=document.createElement('a');a.textContent=tr('Открыть Telegram','Open Telegram');a.className='btn-sharp';a.href='https://t.me/threadsreaderbot?start='+token;a.target='_blank';a.rel='noopener noreferrer';body.appendChild(a)
    const input=document.createElement('input');input.type='text';input.inputMode='numeric';input.maxLength=6;input.autocomplete='one-time-code';input.placeholder=tr('Код из Telegram','Telegram code');input.style.cssText='display:block;width:100%;padding:10px;margin-top:12px;box-sizing:border-box;font-size:16px';body.appendChild(input)
    button(tr('Подтвердить код','Confirm code'),async()=>{await call('confirm',{code:input.value.trim(),token});track(p,currency,'linked');sessionStorage.removeItem(key);await shopOpen(mode,retry,p)})
-   button(tr('Получить новую ссылку','Get a new link'),()=>{sessionStorage.removeItem(key);return connect(label,p,currency)})
+   if(lang==='en'){const help=document.createElement('details');const summary=document.createElement('summary');summary.textContent='Link expired or not working?';help.appendChild(summary);body.appendChild(help);const retry=button('Get a new link',()=>{sessionStorage.removeItem(key);return connect(label,p,currency)});help.appendChild(retry)}
+   else button('Получить новую ссылку',()=>{sessionStorage.removeItem(key);return connect(label,p,currency)})
    button(tr('Назад','Back'),()=>shopOpen(mode,retry))
  }
  line(tr('Разовая оплата, без автопродления.','Pay with Telegram Stars. One-time payment, no automatic renewal.'))
@@ -231,7 +232,7 @@ window.shopOpen=async function(mode,retry,selected){
  if(p!=='watch')line(tr('До 100 доступных публикаций на профиль, включая первые 30.','Up to 100 available posts per profile, including the first 30.'))
  if(p==='watch'||p==='premium')line(tr('Уведомления о новых публикациях приходят в Telegram. Проверяем примерно раз в 6 часов.','Get new post alerts in Telegram. We check about every 6 hours.'))
  if(isRenew)line(tr('Срок добавится к окончанию действующего тарифа. Новые права независимы от прежних.','The duration is added after the current plan expires. The new rights remain independent.'))
- line(tr('Выберите способ оплаты. Без автопродления.','Use Telegram Stars to pay. Your plan works here and in the linked bot.'))
+ line(tr('Выберите способ оплаты. Без автопродления.',v.linked?'Select Pay with Telegram Stars to send an invoice to your linked bot. Then pay in Telegram and return here. One-time payment; no automatic renewal.':'Select Continue to connect Telegram for free. After connecting, return here to send and pay the invoice. One-time payment; no automatic renewal.'))
  for(const method of ['web','stars']){
  if(method==='web'&&!card||method==='stars'&&!hasStars)continue
 
@@ -239,7 +240,7 @@ window.shopOpen=async function(mode,retry,selected){
  const amountMinor=currency==='XTR'?v.stars[p]:terms[p].amountMinor
  const shown=money(amountMinor,currency)
  const label=names[p]+' · '+shown
- const choice=button((method==='web'?tr('Картой','RollyPay'):'Telegram Stars')+' · '+shown,async()=>{
+ const choice=button((method==='web'?tr('Картой','RollyPay'):lang==='en'?(v.linked?'Pay with Telegram Stars':'Continue to connect Telegram'):'Telegram Stars')+' · '+shown,async()=>{
  track(p,currency,'click')
  try{
  if(order){
@@ -269,7 +270,7 @@ window.shopOpen=async function(mode,retry,selected){
  }
  line(tr('Сохраните код восстановления до смены браузера. Его можно получить в «Моих покупках».','Save your recovery code before switching browsers. You can get one in My purchases.'))
  button(tr('Назад','Back'),()=>shopOpen(mode,retry))
- button(tr('Мои покупки','My purchases'),()=>shopOpen('account'))
+ if(lang==='ru')button('Мои покупки',()=>shopOpen('account'))
  }
  if(selected===p){methods();return}
  call('metric',{product:p,event:'view'}).catch(()=>{})
