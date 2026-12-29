@@ -65,13 +65,3 @@ export async function confirmWatchLink(db:D1Database, token:string, ownerId:stri
   const row=result[1]?.results?.[0] as {state:string;telegram_user_id:number;author:string;stable_author_id:string|null}|undefined;
   return row?.state==='consumed'?{telegramUserId:row.telegram_user_id,author:row.author,stableAuthorId:row.stable_author_id}:null;
 }
-
-/** Reveal a link conflict only after the site session presents the correct Telegram code. */
-export async function watchLinkConflict(db:D1Database, token:string, ownerId:string, code:string, now:number):Promise<boolean> {
-  if(!validToken(token)||!ownerId||!/^\d{6}$/.test(code)||!validTime(now))return false;
-  const row=await db.prepare(`SELECT 1 AS conflict FROM commerce_watch_link_intents i
-    JOIN commerce_watch_links l ON l.telegram_user_id=i.telegram_user_id AND l.owner_id<>i.owner_id
-    WHERE i.token_hash=? AND i.owner_id=? AND i.code_hash=? AND i.state IN ('claimed','locked') AND i.expires_ms>?`)
-    .bind(await hash(token),ownerId,await hash(`${token}:${code}`),now).first();
-  return !!row;
-}

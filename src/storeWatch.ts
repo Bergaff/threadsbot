@@ -121,7 +121,7 @@ export async function watchBot(env: Env, u: TelegramUpdate, tg: Telegram) {
           Date.now();
     const result = await env.DB.prepare(
       q +
-        " WHERE owner=(SELECT owner_id FROM commerce_watch_links WHERE telegram_user_id=?) AND author=?" +
+        " WHERE owner IN (SELECT owner_id FROM commerce_watch_links WHERE telegram_user_id=?) AND author=?" +
         (a === "remove"
           ? " AND entitlement IN (SELECT id FROM store_active WHERE product='premium')"
           : ""),

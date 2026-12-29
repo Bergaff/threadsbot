@@ -46,3 +46,29 @@ print('ok')
     expect(execFileSync("python3",["-c",script+checks],{encoding:"utf8"}).trim()).toBe("ok");
   });
 });
+
+it("preserves linked accounts and store views when enabling multiple Telegram links",()=>{
+ const script=String.raw`
+import sqlite3
+c=sqlite3.connect(':memory:')
+c.execute('PRAGMA foreign_keys=ON')
+for i in range(1,8):
+ import glob
+ c.executescript(open(glob.glob('migrations/%04d_*.sql'%i)[0]).read())
+c.execute("INSERT INTO commerce_owners VALUES('a',0)")
+c.execute("INSERT INTO commerce_owners VALUES('b',0)")
+c.execute("INSERT INTO commerce_watch_links VALUES('a',42,123)")
+c.commit()
+c.executescript(open('migrations/0013_telegram_multiple_sessions.sql').read())
+assert c.execute('SELECT * FROM commerce_watch_links').fetchall()==[('a',42,123)]
+c.execute("INSERT INTO commerce_watch_links VALUES('b',42,456)")
+assert c.execute('SELECT count(*) FROM commerce_watch_links WHERE telegram_user_id=42').fetchone()[0]==2
+assert c.execute('SELECT count(*) FROM store_following').fetchone()[0]==0
+assert not c.execute('PRAGMA foreign_key_check').fetchall()
+try: c.execute("INSERT INTO commerce_watch_links VALUES('a',43,789)")
+except sqlite3.IntegrityError: pass
+else: raise AssertionError('owner can only be linked to one Telegram')
+print('ok')
+`;
+ expect(execFileSync("python3",["-c",script],{encoding:"utf8"}).trim()).toBe("ok");
+});

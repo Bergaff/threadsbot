@@ -47,6 +47,7 @@ export async function storeHealth(env: Env, url: URL) {
     const objects = (await env.DB.prepare("SELECT type,name FROM sqlite_master WHERE name GLOB 'commerce_*' OR name GLOB 'store_*'").all<{type:string;name:string}>()).results;
     const absent = Object.entries(schema).flatMap(([type,names])=>names.split(" ").filter(name=>!objects.some(o=>o.name===name&&o.type===type)));
     ready = !absent.length;
+    add("Несколько браузеров Telegram", objects.some(o=>o.type==="index"&&o.name==="commerce_watch_links_telegram") ? "Миграция 0013 применена" : "Нужна миграция 0013 перед обновлением");
     add("D1 до 0007",ready ? "Все 40 объектов найдены" : "Отсутствуют " + absent.join(", "));
   } catch { add("D1","Нет доступа к схеме. Проверьте привязку DB"); }
   const credentials = (keys:(keyof Env)[])=>keys.filter(k=>!String(env[k] || "").trim());

@@ -382,7 +382,7 @@ const id=await this.db.createTicket(m.from!.id,m.from!.username||String(m.from!.
  const plan=mode==="text"?await this.sitePlan(uid):null;
  const metered=mode==="text"&&page>=6&&this.env.STORE_ENABLED==="1"&&this.env.STORE_LIMITS==="1"&&
    (!plan||plan.product==="history")&&!isAdmin(this.env,uid)&&!await this.db.hasSubscription(uid);
- const reader=metered?(plan?.owner_id||(await this.env.DB.prepare("SELECT owner_id FROM commerce_watch_links WHERE telegram_user_id=?").bind(uid).first<{owner_id:string}>())?.owner_id):null;
+ const reader=metered?(plan?.owner_id||(await this.env.DB.prepare("SELECT owner_id FROM commerce_watch_links WHERE telegram_user_id=? ORDER BY created_ms,owner_id LIMIT 1").bind(uid).first<{owner_id:string}>())?.owner_id):null;
  const deeper=!!plan&&page>0;
  let posts=mode==="text"?await this.cachedPosts(username):null;
  if(deeper&&posts&&posts.length<=page*5)posts=null;

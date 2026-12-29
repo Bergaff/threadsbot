@@ -21,7 +21,7 @@ import {
   confirmRecovery,
   commerceSessionCookie,
 } from "./commerceSession";
-import { createWatchLink, confirmWatchLink, watchLinkConflict } from "./commerceWatchLink";
+import { createWatchLink, confirmWatchLink } from "./commerceWatchLink";
 import {
   publicPostsHtml,
   publicPostsCsv,
@@ -567,11 +567,9 @@ export async function storeApi(req: Request, env: Env) {
       plans: plans.results,
     });
   }
-  if (action === "confirm") {
-    if (await watchLinkConflict(db, body.token, owner, body.code, now)) return fail("telegram_linked",409);
-    if (await confirmWatchLink(db, body.token, owner, body.code, now)) return json({ok:true});
-    return fail(await watchLinkConflict(db, body.token, owner, body.code, now) ? "telegram_linked" : "code");
-  }
+  if (action === "confirm")
+    return (await confirmWatchLink(db, body.token, owner, body.code, now))
+      ? json({ ok: true }) : fail("code");
   if (author && !/^[a-z0-9_][a-z0-9._]{0,29}$/.test(author))
     return fail("author");
   if (["pause", "resume", "remove"].includes(action)) {

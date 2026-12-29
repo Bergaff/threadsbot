@@ -181,16 +181,15 @@ const bot={sendMessage:async(uid,text)=>{if(text.includes('<code>'))code=text.sp
 await watchBot(starEnv,{message:{...msg,text:'/start '+startParameter}},bot)
 await watchBot(starEnv,{callback_query:{id:'cb',from:msg.from,message:msg,data:'w:'+startParameter}},bot)
 check(code.length===6&&(await site('confirm',{code,token:startParameter})).ok,'linked via bot')
-// A correct code from a Telegram account already linked elsewhere must not look invalid.
+// A Telegram account can link to another browser without moving the original owner.
 const second=await createCommerceSession(db,Date.now())
 const secondLink=await (await requestShop(second.sessionToken,'link',{author:'author',product:'watch'})).json()
 await watchBot(starEnv,{message:{...msg,text:'/start '+secondLink.startParameter}},bot)
 await watchBot(starEnv,{callback_query:{id:'cb2',from:msg.from,message:msg,data:'w:'+secondLink.startParameter}},bot)
 const badCode=code==='000000'?'000001':'000000'
-check((await (await requestShop(second.sessionToken,'confirm',{code:badCode,token:secondLink.startParameter})).json()).error==='code','wrong code stays generic')
-check((await (await requestShop(second.sessionToken,'confirm',{code,token:secondLink.startParameter})).json()).error==='telegram_linked','linked Telegram conflict is explicit')
-check((await s('SELECT telegram_user_id FROM commerce_watch_links WHERE owner_id=?',second.ownerId).first())===null,'no automatic relinking')
-
+check((await (await requestShop(second.sessionToken,'confirm',{code:badCode,token:secondLink.startParameter})).json()).error==='code','wrong code rejected')
+check((await (await requestShop(second.sessionToken,'confirm',{code,token:secondLink.startParameter})).json()).ok,'same Telegram linked in second browser')
+check((await s('SELECT count(*) n FROM commerce_watch_links WHERE telegram_user_id=?',789).first()).n===2,'both links preserved')
 check(!(await site('buy',{amountMinor:'1'})).ok,'wrong quote rejected')
 const invoice=await (await site('buy')).json()
 check(invoice.sent,'sent invoice '+JSON.stringify(invoice))
@@ -213,6 +212,19 @@ await starUpdate(starEnv,{message:{...msg,refunded_payment:payment}},bot)
 await starUpdate(starEnv,paidUpdate,bot)
 check(!(await rights(db,starSession.ownerId,'a')).all,'refunded stars purchase remains revoked')
 check(!await telegramPlan(db,789),'bot refund')
+const secondSite=async(action,extra={})=>storeApi(new Request('https://x.test/store/api',{method:'POST',headers:{cookie:commerceSessionCookie(second.sessionToken).split(';')[0],origin:'https://x.test','Content-Type':'application/json'},body:JSON.stringify({action,lang:'en',product:'day',method:'stars',amountMinor:'30',currency:'XTR',...extra})}),starEnv)
+const secondInvoice=await (await secondSite('buy')).json()
+check(secondInvoice.sent,'second browser can create its own invoice')
+const secondPre={...pre,invoice_payload:secondInvoice.order}
+accepted=false
+await starUpdate(starEnv,{pre_checkout_query:secondPre},{answerPreCheckoutQuery:async(id,ok)=>{accepted=ok}})
+check(accepted,'second browser invoice precheckout')
+const secondPayment={...secondPre,telegram_payment_charge_id:'second-charge'}
+await starUpdate(starEnv,{message:{...msg,successful_payment:secondPayment}},bot)
+check((await rights(db,second.ownerId,'a')).all&&!(await rights(db,starSession.ownerId,'a')).all,'purchase remains associated with its browser account')
+await starUpdate(starEnv,{message:{...msg,refunded_payment:secondPayment}},bot)
+check(!(await rights(db,second.ownerId,'a')).all,'second browser refund')
+
 const mini=await (await site('buy',{product:'history',amountMinor:'20',author:'alice'})).json()
 check(mini.sent,'new Mini Stars invoice')
 const miniPayment={...payment,invoice_payload:mini.order,total_amount:20,telegram_payment_charge_id:'mini-stars'}
@@ -426,7 +438,7 @@ try {
       "",
     );
     for (const statement of sql
-      .split(/;\s*(?=CREATE|$)/i)
+      .split(/;\s*(?=CREATE|DROP|ALTER|INSERT|$)/i)
       .map((x) => x.trim())
       .filter(Boolean))
       await db.prepare(statement).run();
