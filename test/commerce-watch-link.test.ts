@@ -7,7 +7,7 @@ import {mkdtempSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 // @ts-ignore
 import {join} from "node:path";
-import {createWatchLink,inspectWatchLink,claimWatchLink,confirmWatchLink} from "../src/commerceWatchLink";
+import {createWatchLink,inspectWatchLink,claimWatchLink,confirmWatchLink,watchLinkConflict} from "../src/commerceWatchLink";
 const dirs:string[]=[];
 afterEach(()=>{for(const d of dirs.splice(0))rmSync(d,{recursive:true,force:true});});
 function fixture():D1Database {
@@ -67,6 +67,10 @@ describe("одноразовое намерение привязки watch",()=>
   const a=await createWatchLink(db,"owner-1","author",null,now),b=await createWatchLink(db,"owner-2","author",null,now);
   const ca=await claimWatchLink(db,a.startParameter,123,123,now),cb=await claimWatchLink(db,b.startParameter,123,123,now);
   expect(await confirmWatchLink(db,a.startParameter,"owner-1",ca!.code,now)).not.toBeNull();
+  expect(await watchLinkConflict(db,b.startParameter,"owner-2",cb!.code,now)).toBe(true);
+  expect(await watchLinkConflict(db,b.startParameter,"owner-1",cb!.code,now)).toBe(false);
+  expect(await watchLinkConflict(db,b.startParameter,"owner-2",cb!.code==="000000"?"000001":"000000",now)).toBe(false);
+  expect(await watchLinkConflict(db,b.startParameter,"owner-2",cb!.code,now+600_000)).toBe(false);
   expect(await confirmWatchLink(db,b.startParameter,"owner-2",cb!.code,now)).toBeNull();
   expect(await db.prepare("SELECT telegram_user_id FROM commerce_watch_links WHERE owner_id=?").bind("owner-2").first()).toBeNull();
  });

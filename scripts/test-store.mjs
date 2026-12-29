@@ -181,6 +181,16 @@ const bot={sendMessage:async(uid,text)=>{if(text.includes('<code>'))code=text.sp
 await watchBot(starEnv,{message:{...msg,text:'/start '+startParameter}},bot)
 await watchBot(starEnv,{callback_query:{id:'cb',from:msg.from,message:msg,data:'w:'+startParameter}},bot)
 check(code.length===6&&(await site('confirm',{code,token:startParameter})).ok,'linked via bot')
+// A correct code from a Telegram account already linked elsewhere must not look invalid.
+const second=await createCommerceSession(db,Date.now())
+const secondLink=await (await requestShop(second.sessionToken,'link',{author:'author',product:'watch'})).json()
+await watchBot(starEnv,{message:{...msg,text:'/start '+secondLink.startParameter}},bot)
+await watchBot(starEnv,{callback_query:{id:'cb2',from:msg.from,message:msg,data:'w:'+secondLink.startParameter}},bot)
+const badCode=code==='000000'?'000001':'000000'
+check((await (await requestShop(second.sessionToken,'confirm',{code:badCode,token:secondLink.startParameter})).json()).error==='code','wrong code stays generic')
+check((await (await requestShop(second.sessionToken,'confirm',{code,token:secondLink.startParameter})).json()).error==='telegram_linked','linked Telegram conflict is explicit')
+check((await s('SELECT telegram_user_id FROM commerce_watch_links WHERE owner_id=?',second.ownerId).first())===null,'no automatic relinking')
+
 check(!(await site('buy',{amountMinor:'1'})).ok,'wrong quote rejected')
 const invoice=await (await site('buy')).json()
 check(invoice.sent,'sent invoice '+JSON.stringify(invoice))
