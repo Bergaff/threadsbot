@@ -1223,19 +1223,28 @@ function decodeEntities(value: string): string {
     .trim();
 }
 
-export function metaContent(html: string, property: string): string {
-  const escaped = property.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const patterns = [
-    new RegExp(`property=["']${escaped}["'][^>]*content=["']([\\s\\S]*?)["']`, "i"),
-    new RegExp(`content=["']([\\s\\S]*?)["'][^>]*property=["']${escaped}["']`, "i"),
-    new RegExp(`name=["']${escaped}["'][^>]*content=["']([\\s\\S]*?)["']`, "i"),
-    new RegExp(`content=["']([\\s\\S]*?)["'][^>]*name=["']${escaped}["']`, "i"),
-  ];
-  for (const re of patterns) {
-    const m = html.match(re);
-    if (m && m[1]) return decodeEntities(m[1]);
+// Search only inside a single meta tag. A missing property used to make every
+// quote in the following JSON a possible end of the content attribute.
+function readMeta(html: string): Map<string,string> {
+  const values = new Map<string,string>();
+  for (const [tag] of html.matchAll(/<meta\s[^<>]*>/gi)) {
+    let property = "", name = "", content = "";
+    for (const attr of tag.matchAll(/\s([^\s=/>]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g)) {
+      const value = attr[2] ?? attr[3] ?? attr[4];
+      switch (attr[1].toLowerCase()) {
+        case "property": property = value; break;
+        case "name": name = value; break;
+        case "content": content = value; break;
+      }
+    }
+    const key = (property || name).toLowerCase();
+    if (key && content && !values.has(key)) values.set(key, content);
   }
-  return "";
+  return values;
+}
+
+export function metaContent(html: string, property: string): string {
+  return decodeEntities(readMeta(html).get(property.toLowerCase()) || "");
 }
 
 export function jsonLdBlocks(html: string): any[] {
@@ -1305,6 +1314,8 @@ export function jsonScriptBlocks(html: string): any[] {
   // Маркеры, по которым стоит вообще пытаться парсить объект: без них это пустая трата CPU.
   const MARKERS = ['"text_post_app_info"', '"thread_items"', '"edges"', '"shortcode"', '"pk"'];
   const scriptRe = /<script(?![^>]*type=["']application\/(?:ld\+)?json["'])[^>]*>([\s\S]*?)<\/script>/gi;
+  // Bound rescans of malformed JS wrappers as well as successful candidates.
+  let scanBudget = 4_000_000;
   let candidates = 0;
   let sm: RegExpExecArray | null;
   while ((sm = scriptRe.exec(html)) !== null && candidates < 40) {
@@ -1314,15 +1325,22 @@ export function jsonScriptBlocks(html: string): any[] {
 
     // Ищем каждое вхождение "{" и пробуем сбалансированно вырезать объект.
     let idx = body.indexOf("{");
-    while (idx !== -1 && candidates < 40) {
-      const slice = sliceBalancedJson(body, idx, 400_000);
-      idx = body.indexOf("{", idx + 1);
+    while (idx !== -1 && candidates < 40 && scanBudget > 0) {
+      const start = idx;
+      const limit = Math.min(400_000, scanBudget, body.length - start);
+      const slice = sliceBalancedJson(body, start, limit);
+      scanBudget -= slice?.length ?? limit;
+      idx = body.indexOf("{", start + 1);
       if (!slice || slice.length < 60) continue;
       if (!MARKERS.some((k) => slice.includes(k))) continue;
       candidates++;
       try {
         const parsed = JSON.parse(slice);
-        if (parsed && typeof parsed === "object") out.push(parsed);
+        if (parsed && typeof parsed === "object") {
+          out.push(parsed);
+          // Both post collectors already descend into the parsed object.
+          idx = body.indexOf("{", start + slice.length);
+        }
       } catch { /* skip */ }
     }
   }
@@ -1461,9 +1479,10 @@ export async function fetchPublicProfile(username: string, opts: { fast?: boolea
         const html = await res.text();
         if (!html || html.length < 200) continue;
 
-        const ogTitle = metaContent(html, "og:title");
-        const ogDesc = metaContent(html, "og:description");
-        const ogImage = metaContent(html, "og:image");
+        const meta = readMeta(html);
+        const ogTitle = decodeEntities(meta.get("og:title") || "");
+        const ogDesc = decodeEntities(meta.get("og:description") || "");
+        const ogImage = decodeEntities(meta.get("og:image") || "");
         const titleTag = decodeEntities(html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || "");
         const haystack = `${titleTag} ${ogTitle}`.toLowerCase();
 
@@ -1515,7 +1534,8 @@ export async function fetchPublicProfile(username: string, opts: { fast?: boolea
         // Пробуем достать посты из встроенных JSON-блоков
         const posts: Post[] = [];
         const seen = new Set<string>();
-        for (const block of jsonScriptBlocks(html)) walkForPosts(block, clean, seen, posts);
+        const blocks = jsonScriptBlocks(html);
+        for (const block of blocks) walkForPosts(block, clean, seen, posts);
         for (const node of ldNodes) {
           if (node?.text && (node.code || node.id)) {
             const p = normalizePost(node, clean);
@@ -1529,7 +1549,7 @@ export async function fetchPublicProfile(username: string, opts: { fast?: boolea
 
         // Строгий разбор ленты (только посты этого автора, полные медиа) - для «сначала без браузера»
         const fc = new FeedCollector(clean);
-        for (const block of jsonScriptBlocks(html)) {
+        for (const block of blocks) {
           try { fc.ingestJson(block); } catch { /* битый блок - пропускаем */ }
         }
         const feedPosts = sortPostsNewestFirst(fc.posts as Post[]);

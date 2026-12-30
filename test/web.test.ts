@@ -184,6 +184,8 @@ describe("Web Viewer SSR & Routing", () => {
     const html = await res.text();
     expect(html).toContain("<video");
     expect(html).toContain("/api/media?url=");
+    expect(html.match(/<video [^>]*preload="none"/g)?.length).toBeGreaterThanOrEqual(2);
+    expect(html).not.toContain('preload="metadata"');
     expect(html).toContain("142");
     expect(html).toContain("(35)");
     expect(html).toContain("2026-09-15 23:01");

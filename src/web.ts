@@ -2516,7 +2516,7 @@ export function renderProfilePage(
 
     const videoHtml = post.videoUrl
       ? `<div class="post-media-box">
-          <video src="/api/media?url=${encodeURIComponent(post.videoUrl)}" data-orig="${esc(safeMediaUrl(post.videoUrl))}" controls playsinline preload="metadata" poster="${esc(safeMediaUrl(post.imageUrl || ''))}" onerror="handleVideoError(this)">
+          <video src="/api/media?url=${encodeURIComponent(post.videoUrl)}" data-orig="${esc(safeMediaUrl(post.videoUrl))}" controls playsinline preload="none" poster="${esc(safeMediaUrl(post.imageUrl || ''))}" onerror="handleVideoError(this)">
             Ваш браузер не поддерживает видео.
           </video>
         </div>`
@@ -3323,7 +3323,7 @@ export function renderProfilePage(
         var authorAvatar = post.authorAvatar || (profile ? profile.avatar : '') || '';
 
         var videoHtml = post.videoUrl
-          ? '<div class="post-media-box"><video src="/api/media?url=' + encodeURIComponent(post.videoUrl) + '" data-orig="' + escHtml(post.videoUrl) + '" controls playsinline preload="metadata" poster="' + escHtml(post.imageUrl || '') + '" onerror="handleVideoError(this)"></video></div>'
+          ? '<div class="post-media-box"><video src="/api/media?url=' + encodeURIComponent(post.videoUrl) + '" data-orig="' + escHtml(post.videoUrl) + '" controls playsinline preload="none" poster="' + escHtml(post.imageUrl || '') + '" onerror="handleVideoError(this)"></video></div>'
           : '';
 
         var mediaHtml = videoHtml || (post.imageUrl
@@ -4124,6 +4124,7 @@ export async function handleMediaProxy(request: Request): Promise<Response> {
     });
 
     if (!upstream.ok && upstream.status !== 206) {
+      console.warn("[MEDIA] upstream", { status: upstream.status, range: !!range });
       return new Response("Upstream media error", { status: upstream.status });
     }
 
@@ -4146,6 +4147,7 @@ export async function handleMediaProxy(request: Request): Promise<Response> {
       headers: resHeaders,
     });
   } catch {
+    console.warn("[MEDIA] fetch failed", { status: 502, range: request.headers.has("range") });
     return new Response("Failed to fetch media", { status: 502 });
   }
 }

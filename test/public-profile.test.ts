@@ -30,6 +30,15 @@ describe("Public profile parser (no cookies required)", () => {
       expect(metaContent(html, "og:title")).toBe("Tom & Jerry (@tj)");
     });
 
+    it("isolates meta tags from a large JSON payload when og:image is absent", () => {
+      const json = JSON.stringify({entries:Array(2200).fill({pk:"123",url:"https://example.com/image.jpg"})});
+      const html = '<meta content="test"><script type="application/json">'+json+'</script>';
+      expect(metaContent(html,"og:image")).toBe("");
+      expect(metaContent(html+'<meta property="og:image">',"og:image")).toBe("");
+    });
+    it("preserves apostrophes and handles mixed case name attributes", () => {
+      expect(metaContent(`<META CONTENT = "It's Tom &amp; Jerry" NAME='OG:TITLE'>`,"og:title")).toBe("It's Tom & Jerry");
+    });
     it("returns empty string when the tag is absent", () => {
       expect(metaContent("<html></html>", "og:image")).toBe("");
     });
@@ -65,6 +74,11 @@ describe("Public profile parser (no cookies required)", () => {
       const blocks = jsonScriptBlocks(html);
       const found = blocks.some((b) => JSON.stringify(b).includes("из обычного script"));
       expect(found).toBe(true);
+    });
+
+    it("reads consecutive payloads once each without duplicating nested objects", () => {
+      const data = JSON.stringify({data:{thread_items:[{post:{text:"test".repeat(25)}}]}});
+      expect(jsonScriptBlocks("<script>var a="+data+";var b="+data+";</script>")).toHaveLength(2);
     });
 
     it("skips plain scripts that contain no post markers", () => {
