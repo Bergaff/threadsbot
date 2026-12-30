@@ -55,7 +55,7 @@ STATS_EXCLUDE_IDS = "369330135,657708753"
 BASE_URL = "https://www.threads.com"
 SITE_URL = "https://threadsviewer.online"
 SITE_DOMAIN = "threadsviewer.online"
-VERSION = "pr156-profile-cpu"
+VERSION = "pr157-browser-budget"
 BOT_USERNAME = "threadsreaderbot"
 # Касса RollyPay (оплата картой/СБП). UUID кассы не секрет.
 # Секреты задаются командами: npx wrangler secret put ROLLYPAY_API_KEY / ROLLYPAY_SIGNING_SECRET
@@ -65,8 +65,22 @@ ROLLYPAY_TERMINAL_ID = "60da0dc8-409e-478e-aa01-51a106a3ca64"
 # pr105: 24 вместо 12 (экономия Browser Run). Аккаунты, которыми пользуются посетители, продлеваются и так.
 KEEPALIVE_HOURS = "24"
 # pr105: профиль сначала с публичной страницы Threads без браузера (быстрее и бесплатно).
-# Если постов там меньше 10 - как раньше, через браузер. "0" - всегда через браузер.
+# Отключение HTTP_FIRST возвращает загрузку через браузер.
 HTTP_FIRST = "1"
+WEB_BROWSER_ECONOMY = "1"
+# Общий бюджет бесплатного сайта за день МСК, 0 отключает ограничение.
+FREE_WEB_BROWSER_MINUTES = "40"
+WEB_HTTP_FIRST_MIN_POSTS = "1"
+WEB_PROFILE_CACHE_MINUTES = "90"
+COMMENTS_CACHE_V2 = "1"
+COMMENTS_SINGLEFLIGHT = "1"
+COMMENTS_REFRESH_COOLDOWN_SECONDS = "120"
+COMMENTS_WAIT_READY = "1"
+COMMENTS_TTL_COMPLETE_SECONDS = "10800"
+COMMENTS_TTL_PARTIAL_SECONDS = "1800"
+COMMENTS_TTL_EXPECTED_EMPTY_SECONDS = "600"
+COMMENTS_TTL_CONFIRMED_EMPTY_SECONDS = "3600"
+BROWSER_LIFECYCLE_METRICS = "1"
 # Номер счётчика Яндекс Метрики (metrika.yandex.ru -> Добавить счётчик). Пусто - счётчика на сайте нет.
 # Нужен Рекламной сети Яндекса: без него Яндекс не видит посетителей сайта.
 YANDEX_METRIKA_ID = "114284988"

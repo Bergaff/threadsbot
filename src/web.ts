@@ -3092,6 +3092,7 @@ export function renderProfilePage(
       (window.shopInit ? window.shopInit().then(requestComments) : requestComments())
         .then(function(res) { return res.json().catch(function() { return { ok: false }; }); })
         .then(function(data) {
+          if(data&&data.status==='web_budget'){box.textContent=currentLang==='en'?'The free daily limit for new loads has been reached. Try again after midnight Moscow time.':'Лимит бесплатных загрузок на сегодня исчерпан. Попробуйте после полуночи по Москве.';return}
           if(data && data.offer && window.shopOpen){box.style.display='none';shopOpen('comments',data.retryAt);return}
           if (data && Number(data.retryAfter) > 0) box._refreshUntil = Date.now() + Number(data.retryAfter) * 1000;
           if (data && data.repliesUnavailable && !data.comments?.length) {
@@ -3462,7 +3463,7 @@ export function renderProfilePage(
                 : '${t.profile_error}';
             }
             if (txt) {
-              txt.innerText = res.status === 'access_restricted'
+              txt.innerText = res.status==='web_budget'?(currentLang==='en'?'The free daily limit for new loads has been reached. Try again after midnight Moscow time.':'Лимит бесплатных загрузок на сегодня исчерпан. Попробуйте после полуночи по Москве.'):res.status === 'access_restricted'
                 ? (currentLang === 'en' ? 'Only public posts are available.' : 'Можно читать только публичные посты.')
                 : res.status === 'user_not_found'
                 ? (currentLang === 'en' ? 'Check the username or try another profile.' : 'Проверьте имя пользователя или откройте другой профиль.')
@@ -3569,6 +3570,7 @@ export function renderProfilePage(
         .then(function(r) { return r.json(); })
         .then(function(data) {
           moreBusy = false;
+          if(data&&data.status==='web_budget'){setMoreButton('idle');showToast(currentLang==='en'?'The free daily limit for new loads has been reached. Try again after midnight Moscow time.':'Лимит бесплатных загрузок на сегодня исчерпан. Попробуйте после полуночи по Москве.');return}
           if(data && data.reading)showReading(data.reading);
           else if(data && data.ok && loadedPostCount>=30){
             var balanceBox=document.getElementById('readingBalance');

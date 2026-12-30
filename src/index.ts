@@ -1,7 +1,7 @@
 import {markStoreAuthorRestricted, clearStoreAuthorRestriction} from "./storeRestrictions";
 import {starUpdate} from "./storeStars";
 import {account, storeApi, rights, limitedComments, offers, json as storeJson} from "./store";
-import { adFree, readExtras } from "./storeReading";
+import { adFree, readExtras, linkedSubscription } from "./storeReading";
 import { COMMERCE_POLICY, profileFetchTarget } from "./commerceCatalog";
 import {runStore, cleanStore} from "./storeWatch";
 import {isolateStoreRequest} from "./cache";
@@ -20,7 +20,7 @@ import { Database, STALE_PROFILE_MS } from "./db";
 import { diagnoseAccountCookies } from "./cookies";
 import { isChatUnavailable, Telegram, type TelegramUpdate } from "./telegram";
 import { indexNowKeyFileResponse, notifyAfterDeploy, notifyProfileUpdated } from "./indexnow";
-import { fetchComments, fetchCommentsByCode, type CommentsDump, fetchProfileWithPosts, logSystem, probeAccount, refreshAccountCookies, sleep, type ProfileData, type Comment } from "./threads";
+import { fetchPublicProfile, fetchComments, fetchCommentsByCode, type CommentsDump, fetchProfileWithPosts, logSystem, probeAccount, refreshAccountCookies, sleep, type ProfileData, type Comment } from "./threads";
 
 /** Сколько аккаунтов прогревать за один запуск cron, чтобы не выбирать лимит Browser Rendering. */
 const KEEPALIVE_BATCH = 3;
@@ -201,6 +201,27 @@ async function staleProfile(db: Database, username: string): Promise<ProfileData
     return null;
   }
 }
+
+const budgetResponse=()=>Response.json({ok:false,status:"web_budget"},{
+  status:429,headers:{"cache-control":"private, no-store","retry-after":String(Math.ceil((86400000-(Date.now()+10800000)%86400000)/1000))}});
+const cacheOnlyMiss=()=>Response.json({ok:false,status:"cache_miss"},{status:503,headers:{"cache-control":"no-store","retry-after":"900"}});
+
+async function freeWebRequest(request:Request,env:Env,privileged:boolean,author:string,comments=false) {
+  if(privileged||env.WEB_BROWSER_ECONOMY!=="1")return false;
+  const owner=env.STORE_ENABLED==="1"?await account(request,env.DB):null;
+  if(!owner)return true;
+  const paid=await env.DB.prepare(`SELECT 1 FROM store_active WHERE owner_id=? AND
+    (product IN ('day','premium') OR (?=0 AND product='history' AND (author_id IS NULL OR author_id=?))) LIMIT 1`)
+    .bind(owner,comments?1:0,author).first();
+  return !paid && !(await linkedSubscription(env.DB,owner));
+}
+
+// Separate cache page keeps a confirmed private profile out of public snapshots.
+async function rememberPrivate(db:Database,username:string){
+  await db.deleteCache(username,"web_profile");
+  await db.setCache(username,"web_profile",{private:true},-1);
+}
+const privateResponse=()=>Response.json({ok:false,status:"access_restricted",error:"Это закрытый профиль."},{status:403,headers:{"cache-control":"no-store"}});
 
 const limitedProfiles=new WeakMap<Request,number>();
 async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -939,7 +960,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const db = new Database(env);
       trackLatency(profileTrack.isAdmin, profileTrack.cls);
       const { isPremium, newAuthCookie } = await checkPremiumUser(request, env);
-      const forceRefresh = url.searchParams.get("refresh") === "1" || url.searchParams.get("nocache") === "1";
+      const forceRefresh = (env.WEB_BROWSER_ECONOMY!=="1"||profileTrack.cls.kind==="human"||isAdmin) && (url.searchParams.get("refresh") === "1" || url.searchParams.get("nocache") === "1");
       if (forceRefresh) {
         ctx.waitUntil(db.deleteCache(username, "web_profile").catch(() => {}));
       }
@@ -1001,6 +1022,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const isMoreReq = url.searchParams.get("more") === "1";
       const apiTrack = await trackSite(isMoreReq ? "more" : "api", "API_REQ", isMoreReq ? `Загрузить ещё @${username}` : `Запрос профиля /api/profile/${username}`);
       const isAdmin = apiTrack.isAdmin;
+      const economy=env.WEB_BROWSER_ECONOMY==="1";
+      const crawler=economy&&!isAdmin&&apiTrack.cls.kind!=="human";
       // Исключение из rate-limit - как и раньше, только для поисковых роботов по detectBotType
       const ua = request.headers.get("user-agent") || "";
       const botName = detectBotType(ua);
@@ -1012,6 +1035,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         ctx.waitUntil(db.logEvent(0, isMoreReq ? "web_more" : "web_api", username).catch(() => {}));
       }
 
+      if(economy&&!isAdmin&&(await db.cache<{private:boolean}>(username,"web_profile",-1,720))?.private)return privateResponse();
       const edgeHit = extendedWebProfileCache ? null : await matchEdgeCache(request);
       if (edgeHit) return edgeHit;
 
@@ -1046,6 +1070,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         if (cachedOk?.moreRetryAt > Date.now() && basePosts.length && have === basePosts.length) {
           return Response.json({ok:true,cached:true,posts:basePosts,hasMore:true,retryAfter:Math.ceil((cachedOk.moreRetryAt-Date.now())/1000)}, {headers:noStore});
         }
+        if(crawler)return cacheOnlyMiss();
         if (!env.BROWSER) {
           return Response.json({ ok: false, error: "Сервис временно недоступен. Повторите попытку позже." }, { status: 503, headers: noStore });
         }
@@ -1062,17 +1087,20 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           }
         }
 
+        const freeWeb=await freeWebRequest(request,env,isAdmin||morePremium,username);
         const target = profileFetchTarget(have, basePosts.length, limitedProfiles.has(request), MORE_POSTS_STEP, MORE_POSTS_MAX, limitedProfiles.get(request));
-        const flightKey = `${username}#more${target}`;
+        const flightKey = `${username}#more${target}:${freeWeb}`;
         if (inFlightProfileFetches.has(flightKey)) markJoined(request, env.EXPERIMENT_REQUEST_METRICS === "1");
         try {
           const fresh = await inFlightProfileFetches.run(flightKey, () => {
             ctx.waitUntil(logSystem(env, "info", "api", `[API_MORE] @${username}: догружаем посты (есть ${have}, цель ${target})`).catch(()=>{}));
-            return fetchProfileWithPosts(env, username, target, { browserPurpose: "more", paginationBase: basePosts });
+            return fetchProfileWithPosts(env, username, target, { browserPurpose: "more", paginationBase: basePosts, freeWeb });
           });
           if (!isAdmin) {
             ctx.waitUntil(trackScrape(env, "more", fresh.status, fresh.data?.posts?.length || 0, Date.now() - reqStart, `@${username}`, fresh.error || "").catch(() => {}));
           }
+          if(fresh.status==="web_budget")return budgetResponse();
+          if(economy&&fresh.status==="access_restricted")await rememberPrivate(db,username);
           if (fresh.status === "access_restricted" || fresh.status === "user_not_found") {
             if (env.STORE_ENABLED === "1") await markStoreAuthorRestricted(env.DB,username,Date.now());
             return Response.json({ok:false,status:fresh.status,error:fresh.status === "user_not_found" ? "Профиль не найден." : "Это закрытый профиль."},{status:fresh.status === "user_not_found" ? 404 : 403,headers:noStore});
@@ -1121,7 +1149,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       }
 
       // Сначала проверяем D1 кеш (включая отрицательный кеш)
-      const forceRefresh = url.searchParams.get("refresh") === "1" || url.searchParams.get("nocache") === "1";
+      const forceRefresh = !crawler && (url.searchParams.get("refresh") === "1" || url.searchParams.get("nocache") === "1");
       if (forceRefresh) {
         ctx.waitUntil(db.deleteCache(username, "web_profile").catch(() => {}));
       }
@@ -1165,6 +1193,13 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         return res;
       }
 
+      if(crawler){
+        if(!isSearchBot&&apiTrack.cls.kind!=="preview")return cacheOnlyMiss();
+        const pub=await fetchPublicProfile(username,{fast:true});
+        if(!pub.exists||!pub.profile||!pub.feedPosts?.length)return cacheOnlyMiss();
+        return Response.json({ok:true,profile:pub.profile,posts:pub.feedPosts.slice(0,20),source:"http"},
+          {headers:{"cache-control":"no-store"}});
+      }
       // Если нет в кеше и есть браузер — запрашиваем
       if (!env.BROWSER) {
         await logSystem(env, "error", "api", `[API_ERROR] Browser Run (env.BROWSER) отсутствует`);
@@ -1204,11 +1239,13 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         }
       }
 
+      const freeWeb=await freeWebRequest(request,env,isAdmin||isPremium,username);
+      const profileKey=username+(freeWeb?"#free":"");
       const lockScope = `scrape:${username}`;
       let releaseLock = false;
       try {
         // Устранение дублирующих параллельных запросов (In-flight deduplication)
-        let fetchPromise = inFlightProfileFetches.join(username);
+        let fetchPromise = inFlightProfileFetches.join(profileKey);
         // Итог пишем в лог только у запроса, который реально запустил скрапер,
         // иначе присоединившиеся (API_DEDUP) дублируют строки API_RESULT/API_TRANSIENT.
         const ownsFetch = !fetchPromise;
@@ -1233,8 +1270,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
             // Чужая загрузка не дала результата за отведённое время - качаем сами
           }
           await logSystem(env, "info", "api", `[API_FETCH] Запуск скрапера для @${username} (аккаунтов доступно: ${counts.alive})`);
-          fetchPromise = inFlightProfileFetches.run(username, () =>
-            fetchProfileWithPosts(env, username, 20, { webFirstScreen: true,
+          fetchPromise = inFlightProfileFetches.run(profileKey, () =>
+            fetchProfileWithPosts(env, username, 20, { webFirstScreen: true, freeWeb,
               ...(env.EXPERIMENT_REQUEST_METRICS === "1" ? {onHttpFirst: observation => markHttpFirst(request, observation)} : {}) }));
         } else {
           markJoined(request, env.EXPERIMENT_REQUEST_METRICS === "1");
@@ -1252,6 +1289,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           if (Array.isArray(fetched.data.posts)) {
             fetched.data.posts = fetched.data.posts.filter((p: any) => !p.author || p.author.toLowerCase() === username);
           }
+          if(economy&&isAdmin)await db.deleteCache(username,"web_profile",-1);
           await db.setCache(username, "web_profile", fetched.data);
           if (fetched.data.posts?.length) {
             // Страница профиля теперь с содержимым (сохранённая копия) - сообщаем Яндексу/Bing
@@ -1266,7 +1304,9 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           return res;
         }
 
+        if(fetched.status==="web_budget")return budgetResponse();
         if (fetched.status === "access_restricted") {
+          if(economy)await rememberPrivate(db,username);
           if (env.STORE_ENABLED === "1") await markStoreAuthorRestricted(env.DB,username,Date.now());
           return Response.json({ok:false,status:fetched.status,error:"Это закрытый профиль."}, {status:403,headers:{"cache-control":"no-store"}});
         }
@@ -1378,6 +1418,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         }
       }
 
+      if(env.WEB_BROWSER_ECONOMY==="1"&&!cmtTrack.isAdmin&&cmtTrack.cls.kind!=="human")return cacheOnlyMiss();
       if (!env.BROWSER) {
         return Response.json({ ok: false, error: "Сервис временно недоступен. Повторите попытку позже." }, { status: 503, ...(cacheV2 ? {headers:{"cache-control":"no-store"}} : {}) });
       }
@@ -1430,19 +1471,23 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       try {
         // Объединяем только стабильный код поста; числовая позиция может измениться.
         // Права проверены до объединения, варианты и refresh остаются раздельными.
-        const loadByCode = () => cacheV2
+        const freeWeb=await freeWebRequest(request,env,isAuthAdmin||isPremium,username,true);
+        const loadByCode = () => freeWeb
+          ? fetchCommentsByCode(env,username,postCode,30,expectedReplies,"comments",cacheV2,true)
+          : cacheV2
           ? fetchCommentsByCode(env, username, postCode, 30, expectedReplies, "comments", true)
           : fetchCommentsByCode(env, username, postCode, 30, expectedReplies);
         const flightKey = commentFlightKey({ username, code: postCode,
           replies: url.searchParams.get("r"), refresh: cacheV2 ? false : refresh,
-          access: isAuthAdmin ? "admin" : isPremium ? "premium" : "public",
+          access: isAuthAdmin ? "admin" : isPremium || (env.WEB_BROWSER_ECONOMY==="1"&&!freeWeb) ? "premium" : "public",
           language: request.headers.get("accept-language") || "" });
         const flights = postCode && env.COMMENTS_SINGLEFLIGHT === "1" ? commentsFlightsFor(env) : null;
         const joinedFlight = !!flights?.has(flightKey);
         if (joinedFlight) markJoined(request, env.EXPERIMENT_REQUEST_METRICS === "1");
         const fetched = postCode
           ? flights ? await flights.run(flightKey, loadByCode) : await loadByCode()
-          : await fetchComments(env, username, postIndex, 30);
+          : freeWeb ? await fetchComments(env, username, postIndex, 30, "comments",true) : await fetchComments(env, username, postIndex, 30);
+        if(fetched.status==="web_budget")return budgetResponse();
         // Счётчик самого поста со страницы поста точнее числа из ленты (pr101: у цитат было «0 из ~71»)
         const realExpected = typeof (fetched as { expected?: number }).expected === "number" ? (fetched as { expected?: number }).expected as number : expectedReplies;
         // «Счётчик показывает ответы, а собрали 0» - отдельный статус, чтобы видеть это в админке
@@ -1623,7 +1668,12 @@ export default {
       const uid=token && await verifyAuthToken(token,env.SITE_AUTH_SECRET||env.WEBHOOK_SECRET);
       return !!uid && await new Database(env).hasSubscription(uid)
     }
-    const load=()=>handleFetch(request,env,ctx)
+    const load=()=>{
+      const work=handleFetch(request,env,ctx);
+      // Keep cleanup and cache writes alive if the reader navigates away mid-scrape.
+      if(env.WEB_BROWSER_ECONOMY==="1"&&(profileApi||commentsApi))ctx.waitUntil(work.then(()=>{},()=>{}));
+      return work;
+    }
     let response:Response;
     if(gate && commentsApi && !(await legacy()) && (await offers(env)).some(p=>p==="day"||p==="premium")){
       response=await limitedComments(request,env,load)

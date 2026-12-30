@@ -1,3 +1,4 @@
+import {BudgetReached,reserveBrowser,settleBrowser} from "./browserBudget";
 import { isProfileContent } from "./profileContent";
 import { CommentDeadlineError, beforeCommentDeadline, commentDeadlineMs } from "./commentDeadline";
 import { waitForCommentTarget } from "./commentWait";
@@ -65,11 +66,11 @@ export function privateProfileNotice(body: string, hasPost: boolean): boolean {
   return !hasPost && /(?:^|\s)(?:this (?:profile|account) is private|это закрытый (?:профиль|аккаунт)|этот (?:профиль|аккаунт) закрыт)[.!]?(?=\s|$)/i.test(body);
 }
 
-export type ThreadsStatus = "ok" | "user_not_found" | "session_expired" | "no_posts" | "post_not_found" | "access_restricted" | "all_dead" | "browser_busy" | "service_error";
+export type ThreadsStatus = "web_budget" | "ok" | "user_not_found" | "session_expired" | "no_posts" | "post_not_found" | "access_restricted" | "all_dead" | "browser_busy" | "service_error";
 type Account = { name: string; cookies: string; hourly_requests: number; hourly_reset: string };
 export type BrowserPurpose = "profile" | "more" | "bot_posts" | "comments" | "bot_comments" | "diagnostics" | "account_check" | "keepalive" | "tracking";
 type CommentPhase = {accountAttempt:number; gotoMs?:number; selectorMs?:number; initialWaitMs?:number; collectMs?:number; retryWaitMs?:number; recollectMs?:number; added?:number; accountAdded?:number; retryReason?:"logout"|"empty_page"|"incomplete"|"timeout"|"other"; willRetry?:boolean};
-type Opened = { browser: any; context: BrowserContext; page: Page; startedAt: number; purpose: BrowserPurpose; launchAttempt: number; commentPhase?:CommentPhase };
+type Opened = { reservation?:Awaited<ReturnType<typeof reserveBrowser>>; browser: any; context: BrowserContext; page: Page; startedAt: number; purpose: BrowserPurpose; launchAttempt: number; commentPhase?:CommentPhase };
 
 const FREE_BROWSER_INTERVAL_MS = 3_000;
 /** Эталонный публичный профиль для проверки живости сессии аккаунта-скрапера. */
@@ -202,16 +203,18 @@ function isBrowserRateLimit(error: unknown) {
   return value.includes("429") || /rate limit|too many requests|no browser available|unable to create new browser|reading 'accept'/i.test(value);
 }
 
-async function openBrowser(env: Env, account: Account, purpose: BrowserPurpose, signal?: AbortSignal): Promise<Opened> {
+async function openBrowser(env: Env, account: Account, purpose: BrowserPurpose, signal?: AbortSignal, free=false): Promise<Opened> {
   for (let attempt = 0; attempt < 2; attempt++) {
     if (signal?.aborted) throw new CommentDeadlineError();
     await waitForBrowserSlot(env);
     if (signal?.aborted) throw new CommentDeadlineError();
-    await logBrowser(env, "browser_launch");
+    const reservation=await reserveBrowser(env,free);
     let browser: any;
     let startedAt = 0;
     try {
       const { launch } = await import("@cloudflare/playwright");
+      if(signal?.aborted)throw new CommentDeadlineError();
+      await logBrowser(env,"browser_launch",purpose);
       browser = await launch(env.BROWSER);
       startedAt = Date.now();
       if (signal?.aborted) throw new CommentDeadlineError();
@@ -227,12 +230,15 @@ async function openBrowser(env: Env, account: Account, purpose: BrowserPurpose, 
       if (signal?.aborted) throw new CommentDeadlineError();
       const page = await context.newPage();
       if (signal?.aborted) throw new CommentDeadlineError();
-      return { browser, context, page, startedAt, purpose, launchAttempt: attempt + 1 };
+      return { reservation, browser, context, page, startedAt, purpose, launchAttempt: attempt + 1 };
     } catch (error) {
       let closeResult = browser ? "ok" : "not_opened";
       if (browser) await browser.close().catch(() => { closeResult = "error"; });
+      const elapsed=startedAt ? Date.now()-startedAt : 0;
+      await settleBrowser(env,reservation,elapsed);
+      if(browser)await recordDuration(env,purpose,elapsed/1000);
       await logBrowserLifecycle(env, { purpose, outcome: browser ? "init_error" : "launch_error", launchAttempt: attempt + 1,
-        seconds: startedAt ? (Date.now() - startedAt) / 1000 : 0, reason: isBrowserRateLimit(error) ? "rate_limit" : "other", close: closeResult });
+        seconds: elapsed/1000, reason: isBrowserRateLimit(error) ? "rate_limit" : "other", close: closeResult });
       if (!isBrowserRateLimit(error)) throw error;
       await logBrowser(env, "browser_429");
       if (attempt === 1) throw new BrowserBusyError("Cloudflare Browser Run занят (лимит одновременных браузеров)");
@@ -243,16 +249,22 @@ async function openBrowser(env: Env, account: Account, purpose: BrowserPurpose, 
   throw new BrowserBusyError("Cloudflare Browser Run is busy");
 }
 
-async function closeBrowser(env: Env, opened?: Opened) {
-  if (!opened) return;
-  let closeResult = "ok";
-  await opened.browser.close().catch(() => { closeResult = "error"; });
-  const seconds = String((Date.now() - opened.startedAt) / 1000);
+async function recordDuration(env:Env,purpose:BrowserPurpose,duration:number){
+  const seconds=String(duration);
   if (!env.DB?.prepare) return;
   const ts = iso();
   // Один INSERT: общая метрика и разбивка относятся к одному запуску.
   await env.DB.prepare("INSERT INTO user_events(user_id,event_type,event_data,timestamp) VALUES(0,'browser_seconds',?,?),(0,'browser_purpose',?,?)")
-    .bind(seconds, ts, `${opened.purpose}|${seconds}`, ts).run().catch(() => {});
+    .bind(seconds, ts, `${purpose}|${seconds}`, ts).run().catch(() => {});
+}
+
+async function closeBrowser(env: Env, opened?: Opened) {
+  if (!opened) return;
+  let closeResult = "ok";
+  await opened.browser.close().catch(() => { closeResult = "error"; });
+  const elapsed=Date.now()-opened.startedAt;
+  const seconds=elapsed/1000;
+  await Promise.all([settleBrowser(env,opened.reservation,elapsed),recordDuration(env,opened.purpose,seconds)]);
   await logBrowserLifecycle(env, { purpose: opened.purpose, outcome: "opened", launchAttempt: opened.launchAttempt,
     seconds: Number(seconds), close: closeResult, phase: opened.commentPhase });
 }
@@ -1737,7 +1749,8 @@ export function httpFirstEnough(feedCount: number, amount: number, minPosts = HT
   return feedCount >= Math.min(amount, minPosts);
 }
 /** Не меняет настройки бота, мониторинга или догрузки. */
-export function webHttpFirstMinimum(value?: string): 5 | 10 {
+export function webHttpFirstMinimum(value?: string): 1 | 5 | 10 {
+  if(value==="1")return 1;
   return value === "5" ? 5 : 10;
 }
 export const HTTP_FIRST_MIN_POSTS = 10;
@@ -1758,7 +1771,7 @@ export type HttpFirstObservation = {reason:"success"|"disabled"|"pagination"|"pa
 async function tryHttpFirst(env: Env, username: string, amount: number, minPosts = HTTP_FIRST_MIN_POSTS, observe?: (o:HttpFirstObservation)=>void): Promise<{ data: ProfileData | null; pub?: PublicProfileResult }> {
   if (!httpFirstEnabled(env)) { observe?.({reason:"disabled",count:0}); return {data:null}; }
   if (amount > 20) { observe?.({reason:"pagination",count:0}); return {data:null}; }
-  if (Date.now() < httpFirstHealth.pausedUntil) { observe?.({reason:"paused",count:0}); return {data:null}; }
+  if (!(env.WEB_BROWSER_ECONOMY === "1" && minPosts === 1) && Date.now() < httpFirstHealth.pausedUntil) { observe?.({reason:"paused",count:0}); return {data:null}; }
   const t0 = Date.now();
   let pub: PublicProfileResult;
   try {
@@ -1791,7 +1804,7 @@ export async function fetchProfileWithPosts(
   env: Env,
   username: string,
   amount = 20,
-  opts: { paginationBase?: Post[]; browserOnly?: boolean; browserPurpose?: BrowserPurpose; webFirstScreen?: boolean; onHttpFirst?: (observation:HttpFirstObservation)=>void } = {}
+  opts: { freeWeb?:boolean; paginationBase?: Post[]; browserOnly?: boolean; browserPurpose?: BrowserPurpose; webFirstScreen?: boolean; onHttpFirst?: (observation:HttpFirstObservation)=>void } = {}
 ): Promise<{ data: ProfileData | null; status: ThreadsStatus; account?: string; error?: string }> {
   const tried: string[] = [];
   const state = await newVerdictState(env);
@@ -1854,7 +1867,7 @@ export async function fetchProfileWithPosts(
     let opened: Opened | undefined;
     try {
       await logSystem(env, "info", "scraper", `Запуск сбора @${username} через аккаунт [${account.name}]`);
-      opened = await openBrowser(env, account, opts.browserPurpose || "profile");
+      opened = await openBrowser(env, account, opts.browserPurpose || "profile",undefined,opts.freeWeb);
 
       const capturedVideos: string[] = [];
       opened.page.on("response", (resp) => {
@@ -1900,6 +1913,7 @@ export async function fetchProfileWithPosts(
       await logSystem(env, "info", "scraper", `Успешно загружен профиль @${username}: ${posts.length} постов через [${account.name}] (цель ${amount}; из сети ${feed.posts.length}, JSON-ответов ${feed.responses}, has_next_page=${feed.hasNextPage === null ? "нет данных" : feed.hasNextPage}; ${replaySummary(feed.template, feed.replay, feed.captureNote, feed.queriesSeen)})${feed.scrollDiag ? `. Не догрузилось - ${feed.scrollDiag}` : ""}`);
       return { data: { profile, posts, source: "browser", endReached }, status: "ok", account: account.name };
     } catch (error) {
+      if(error instanceof BudgetReached)return {data:null,status:"web_budget"};
       const errMsg = (error instanceof Error ? error.message : String(error)).slice(0, 300);
       await logSystem(env, "error", "scraper", `Ошибка сбора @${username} (аккаунт: ${account.name}): ${errMsg}`);
       await markTransientError(env, account.name, error);
@@ -2052,10 +2066,11 @@ async function collectComments(page: Page, target = 20, mainCode?: string | null
   return result.slice(0, target);
 }
 
-export async function fetchComments(env: Env, username: string, index: number, amount = 20, purpose: "comments" | "bot_comments" = "comments"): Promise<{ data: Comment[] | null; status: ThreadsStatus; account?: string; error?: string }> {
+export async function fetchComments(env: Env, username: string, index: number, amount = 20, purpose: "comments" | "bot_comments" = "comments", freeWeb=false): Promise<{ data: Comment[] | null; status: ThreadsStatus; account?: string; error?: string }> {
   const tried: string[] = [];
   const state = await newVerdictState(env);
   while (true) {
+    if(freeWeb&&tried.length)return {data:null,status:"service_error",error:"Повторная попытка не выполнялась"};
     const account = await chooseAccount(env, tried);
     if (!account) {
       const outcome = verdictOnExhaustion(username, state, tried);
@@ -2064,7 +2079,7 @@ export async function fetchComments(env: Env, username: string, index: number, a
     tried.push(account.name);
     let opened: Opened | undefined;
     try {
-      opened = await openBrowser(env, account, purpose);
+      opened = await openBrowser(env, account, purpose,undefined,freeWeb);
       const verdict = await checkProfile(opened.page, env, username);
       const outcome = await resolveVerdict(env, account, username, verdict, state);
       // Комментарии доступны только через браузер: HTTP-фолбэк их не отдаёт,
@@ -2103,6 +2118,7 @@ export async function fetchComments(env: Env, username: string, index: number, a
       await markSuccess(env, account.name, data.length, updated || undefined);
       return { data, status: "ok", account: account.name };
     } catch (error) {
+      if(error instanceof BudgetReached)return {data:null,status:"web_budget"};
       const errMsg = (error instanceof Error ? error.message : String(error)).slice(0, 300);
       await markTransientError(env, account.name, error);
       if (error instanceof BrowserBusyError || isBrowserRateLimit(error)) return { data: null, status: "browser_busy", account: account.name };
@@ -2148,7 +2164,7 @@ export type CommentsResult = {
  * expected - число ответов по счётчику поста (true = «есть, число неизвестно»).
  * Если собрано пусто или заметно меньше счётчика, пробуем второй аккаунт и отдаём лучший результат.
  */
-export async function fetchCommentsByCode(env: Env, username: string, code: string, amount = 30, expected: number | boolean = 0, purpose: "comments" | "bot_comments" | "diagnostics" = "comments", strictAccess = false): Promise<CommentsResult> {
+export async function fetchCommentsByCode(env: Env, username: string, code: string, amount = 30, expected: number | boolean = 0, purpose: "comments" | "bot_comments" | "diagnostics" = "comments", strictAccess = false, freeWeb=false): Promise<CommentsResult> {
   const cleanUser = username.toLowerCase().replace(/^@/, "");
   const budget = purpose === "diagnostics" ? 0 : commentDeadlineMs(env.COMMENTS_DEADLINE_SECONDS);
   const deadline = budget ? Date.now() + budget : 0;
@@ -2174,6 +2190,7 @@ export async function fetchCommentsByCode(env: Env, username: string, code: stri
     };
   };
   while (true) {
+    if(freeWeb&&tried.length)return {data:null,status:"service_error",error:"Повторная попытка не выполнялась"};
     let account: Account | null;
     try { account = await beforeCommentDeadline(chooseAccount(env, tried), deadline); }
     catch (e) { if (!(e instanceof CommentDeadlineError)) throw e; return best?.data.length ? {...finishBest(" || deadline"),partial:true} : {data:null,status:"service_error",error:"Время сбора истекло"}; }
@@ -2188,7 +2205,7 @@ export async function fetchCommentsByCode(env: Env, username: string, code: stri
     let observed: Comment[] = [];
     const abort = new AbortController();
     try {
-      opened = await beforeCommentDeadline(openBrowser(env, account, purpose, abort.signal), deadline, () => abort.abort(), late => { void closeBrowser(env, late); });
+      opened = await beforeCommentDeadline(openBrowser(env, account, purpose, abort.signal,freeWeb), deadline, () => abort.abort(), late => { void closeBrowser(env, late); });
       const phase: CommentPhase | undefined = env.BROWSER_LIFECYCLE_METRICS === "1" ? (opened.commentPhase = {accountAttempt: tried.length}) : undefined;
       let phaseStart = Date.now();
       const rc = attachReplyCollector(opened.page, code, cleanUser);
@@ -2234,8 +2251,8 @@ export async function fetchCommentsByCode(env: Env, username: string, code: stri
         lastError = `[${account.name}] страница поста пустая (title="${snap.title.slice(0, 60)}", body=${snap.body.length} симв.: "${snippet}")`;
         await markTransientError(env, account.name, new Error(lastError));
         await logSystem(env, "warn", "scraper", `Комментарии @${cleanUser}/${code}: ${lastError}`);
-        if (phase) { phase.retryReason = "empty_page"; phase.willRetry = tried.length < 2; }
-        if (tried.length >= 2) return emptyDiags.length ? finishBest(` || ${lastError}`) : { data: null, status: "service_error", account: account.name, error: lastError };
+        if (phase) { phase.retryReason = "empty_page"; phase.willRetry = tried.length < (freeWeb ? 1 : 2); }
+        if (tried.length >= (freeWeb ? 1 : 2)) return emptyDiags.length ? finishBest(` || ${lastError}`) : { data: null, status: "service_error", account: account.name, error: lastError };
         continue;
       }
       const waitReplies = (delay: number) => env.COMMENTS_WAIT_READY === "1"
@@ -2294,7 +2311,7 @@ export async function fetchCommentsByCode(env: Env, username: string, code: stri
           partial:visible.length>0, repliesUnavailable:true, error:"Threads сообщает, что часть ответов недоступна."};
       }
       if (short()) {
-        if (phase) { phase.retryReason = "incomplete"; phase.willRetry = tried.length < 2; }
+        if (phase) { phase.retryReason = "incomplete"; phase.willRetry = tried.length < (freeWeb ? 1 : 2); }
         if (diag) emptyDiags.push(`[${account.name}] ${diag}`);
         if (!best || data.length > best.data.length || (!best.dump && data.length === best.data.length)) {
           if (phase && best) phase.accountAdded = Math.max(0, mergeCommentSnapshots(best.data, data, amount).length - best.data.length);
@@ -2305,7 +2322,7 @@ export async function fetchCommentsByCode(env: Env, username: string, code: stri
           };
         }
         // Аккаунт мог видеть пост урезанно (ограничения автора, «Post not available», мало ответов) - пробуем ещё один
-        if (tried.length < 2) continue;
+        if (tried.length < (freeWeb ? 1 : 2)) continue;
         return finishBest();
       }
       if (phase && best) phase.accountAdded = Math.max(0, mergeCommentSnapshots(best.data, data, amount).length - best.data.length);
@@ -2315,6 +2332,7 @@ export async function fetchCommentsByCode(env: Env, username: string, code: stri
       return { data, status: "ok", account: account.name, expected: expectedN, expectedConfirmed, confirmedZero,
         error: emptyDiags.length ? emptyDiags.join(" || ") : diag ? `[${account.name}] ${diag}` : undefined };
     } catch (error) {
+      if(error instanceof BudgetReached)return {data:null,status:"web_budget"};
       if (error instanceof CommentDeadlineError) {
         abort.abort();
         if (opened?.commentPhase) opened.commentPhase.retryReason = "timeout";
@@ -2330,7 +2348,7 @@ export async function fetchCommentsByCode(env: Env, username: string, code: stri
       if (emptyDiags.length) return finishBest(` || [${account.name}] повтор не удался: ${errMsg.slice(0, 120)}`);
       if (error instanceof BrowserBusyError || isBrowserRateLimit(error)) return { data: null, status: "browser_busy", account: account.name, error: errMsg };
       lastError = `[${account.name}] ${errMsg}`;
-      if (/target page|context or browser has been closed|browser has been closed|session closed|ws connection closed|timeout/i.test(errMsg) && tried.length < 2) {
+      if (/target page|context or browser has been closed|browser has been closed|session closed|ws connection closed|timeout/i.test(errMsg) && tried.length < (freeWeb ? 1 : 2)) {
         if (opened?.commentPhase) { opened.commentPhase.retryReason = /timeout/i.test(errMsg) ? "timeout" : "other"; opened.commentPhase.willRetry = true; }
         continue;
       }

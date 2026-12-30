@@ -131,3 +131,12 @@ describe("pr105: кэш и Keep-Alive", () => {
     expect(toml).toMatch(/^HTTP_FIRST = "1"$/m);
   });
 });
+
+it("accepts a single verified author post on the web without a browser",async()=>{
+  vi.stubGlobal("fetch",vi.fn(async()=>new Response(profileHtml("zuck",1,{otherAuthor:true}))));
+  const res=await fetchProfileWithPosts(env({WEB_HTTP_FIRST_MIN_POSTS:"1"}),"zuck",20,{webFirstScreen:true});
+  expect(res.data?.source).toBe("http");
+  expect(res.data?.posts).toHaveLength(1);
+  expect(res.data?.partial).toBeUndefined();
+  expect(res.data?.endReached).toBeUndefined();
+});

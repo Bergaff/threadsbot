@@ -407,3 +407,26 @@ it("reports visible replies without caching a restricted result as complete", as
   expect(cacheSets).toHaveLength(0);
   expect(events.find(e=>e.type==="scrape")?.data).toContain("comments|replies_unavailable|1|");
 });
+
+describe("экономия Browser Run для сайта",()=>{
+  beforeEach(()=>vi.clearAllMocks());
+  const get=(env:any,path:string,ua="Mozilla/5.0")=>worker.fetch(new Request("https://threadsviewer.online/api/"+path,{headers:{"user-agent":ua,"cf-connecting-ip":"192.0.2.156"}}),env,ctx);
+  it("поисковику достаточно HTTP, догрузка и комментарии только из кеша",async()=>{
+    const {env}=makeEnv();env.WEB_BROWSER_ECONOMY="1";
+    const ua="Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)";
+    threadsMock.fetchPublicProfile.mockResolvedValueOnce({exists:true,profile:{username:"test"},feedPosts:[{text:"ok"}]});
+    expect((await get(env,"profile/test",ua)).status).toBe(200);
+    expect((await get(env,"profile/test?more=1&have=20",ua)).status).toBe(503);
+    expect((await get(env,"comments/test/0?code=CODE123",ua)).status).toBe(503);
+    expect(threadsMock.fetchProfileWithPosts).not.toHaveBeenCalled();
+    expect(threadsMock.fetchCommentsByCode).not.toHaveBeenCalled();
+  });
+  it("не кеширует отказ бюджета как пустую ветку",async()=>{
+    const {env,cacheSets}=makeEnv();env.WEB_BROWSER_ECONOMY="1";env.COMMENTS_CACHE_V2="1";
+    threadsMock.fetchCommentsByCode.mockResolvedValueOnce({data:null,status:"web_budget"});
+    const res=await get(env,"comments/test/0?code=CODE123");
+    expect(res.status).toBe(429);
+    expect(threadsMock.fetchCommentsByCode).toHaveBeenCalledWith(env,"test","CODE123",30,0,"comments",true,true);
+    expect(cacheSets).toHaveLength(0);
+  });
+});
