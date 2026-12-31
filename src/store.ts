@@ -522,7 +522,7 @@ export async function storeApi(req: Request, env: Env, admin=false) {
     if (row.currency==="XTR")
       return Date.parse(row.created_at)+900000>now
         ? row.terminal==="stars_link" && row.payment_id
-          ? json({ok:true,invoiceUrl:row.payment_id,order:body.order,expires:Date.parse(row.created_at)+900000})
+          ? json({ok:true,invoiceUrl:row.payment_id,order:body.order,serverNow:Date.now(),expires:Date.parse(row.created_at)+900000})
           : json({ok:true,sent:true,order:body.order}) : fail("check_status",409);
     if (!row.payment_id || row.terminal !== env.ROLLYPAY_TERMINAL_ID) return fail("missing_url",409);
     const bill = await lookupRollyPayment(env,row.payment_id);
@@ -764,7 +764,7 @@ export async function storeApi(req: Request, env: Env, admin=false) {
         s("INSERT INTO store_invoices VALUES(?,?,'stars_link')",order,invoiceUrl),
         s("UPDATE commerce_orders SET status='pending' WHERE id=? AND status='created'",order)
       ]);
-      return json({ok:true,invoiceUrl,order,expires:now+900000});
+      return json({ok:true,invoiceUrl,order,serverNow:Date.now(),expires:now+900000});
     } catch {
       await s("UPDATE commerce_orders SET status='failed',updated_at=? WHERE id=? AND status='created'",iso(),order).run();
       return fail("invoice",502);

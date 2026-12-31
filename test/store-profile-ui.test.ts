@@ -1,3 +1,4 @@
+import {invoiceQrScript} from "../src/invoiceQrAsset";
 // @vitest-environment happy-dom
 import { expect, it, vi } from "vitest";
 import { renderProfilePage } from "../src/web";
@@ -68,11 +69,12 @@ it.each(["ru","en"] as const)("shows card and Telegram prices before linking (%s
       expect(modal.textContent).toContain("150 extra posts");
       expect(modal.textContent).toContain("72h");
     }
+    new Function("window",invoiceQrScript)(window);
     modal.addEventListener("click",event=>{if(event.target instanceof HTMLAnchorElement)event.preventDefault()});
     modal.querySelector<HTMLButtonElement>('[data-stars="history"]')!.click();
     await vi.waitFor(()=>expect(modal.querySelector("a")?.href).toBe("https://t.me/$test"));
     expect(modal.querySelector("input")).toBeNull();
-    modal.dispatchEvent(new Event('close'));
+    modal.dispatchEvent(new Event('close'));delete (window as any).threadsInvoiceQR;
   } finally {
     sessionStorage.clear();
     delete (window as any).shopOpen;
@@ -392,7 +394,10 @@ it.each(["ru","en"])("links Telegram and starts a trial without billing (%s)",as
  }finally{sessionStorage.clear();delete (window as any).shopOpen;delete (window as any).shopInit;document.body.replaceChildren()}
 });
 
-it("keeps a direct invoice available when navigation is blocked and checks on focus",async()=>{
+it.each(["mobile","desktop","fallback","expired"])("opens a Stars invoice on %s and checks on focus",async device=>{
+ const agent=vi.spyOn(window.navigator,"userAgent","get").mockReturnValue(device==="mobile"?"Mozilla/5.0 (iPhone)":"Mozilla/5.0 (Windows NT 10.0)");
+ new Function("window",invoiceQrScript)(window);
+ if(device==="fallback")(window as any).threadsInvoiceQR=()=>{throw Error("QR unavailable")};
  const {storePanel}=await import("../src/storeUi");
  const [markup,js]=storePanel("author","en").split("<script>");
  document.body.innerHTML=markup;
@@ -404,10 +409,10 @@ it("keeps a direct invoice available when navigation is blocked and checks on fo
  const fetch=vi.fn(async(_:string,init:RequestInit)=>{
    const data=JSON.parse(String(init.body));calls.push(data.action);
    if(data.action==="init")return {json:async()=>({ok:true,recovery:"a".repeat(43)})};
-   if(data.action==="buy")return {json:async()=>({ok:true,order:"xshop_direct",invoiceUrl:"https://t.me/invoice/slug",expires:Date.now()+900000})};
+   if(data.action==="buy")return {json:async()=>({ok:true,order:"xshop_direct",invoiceUrl:"https://t.me/invoice/slug",expires:Date.now()+900000,serverNow:Date.now()+(device==="expired"?910000:0)})};
    if(data.action==="payment_status"){
      expect(data.order).toBe("xshop_direct");checks++;
-     return {json:async()=>({ok:true,status:"paid"})};
+     return {json:async()=>({ok:true,status:device==="expired"?"expired":"paid"})};
    }
    return {json:async()=>({ok:true,plans:[],orders:[],linked:false,active:["day"],stars:{day:30}})};
  });
@@ -416,13 +421,29 @@ it("keeps a direct invoice available when navigation is blocked and checks on fo
    await (window as any).shopOpen("prices");
    modal.querySelector<HTMLButtonElement>('[data-plan="day"]')!.click();
    modal.querySelector<HTMLButtonElement>('[data-stars="day"]')!.click();
-   await vi.waitFor(()=>expect(opens).toBe(1));
+   if(device==="expired"){
+     await vi.waitFor(()=>expect(modal.textContent).toContain("Invoice closed"));
+     expect(opens).toBe(0);
+     expect(modal.querySelector("img,a,[role=timer]")).toBeNull();
+     expect(checks).toBe(1);
+     return;
+   }
+   await vi.waitFor(()=>expect(modal.querySelector('[role=timer]')).not.toBeNull());
+   expect(opens).toBe(device==="mobile"?1:0);
+   if(device==="desktop"){
+     const img=modal.querySelector("img")!;
+     expect(img.src).toBe((window as any).threadsInvoiceQR("https://t.me/invoice/slug"));
+     expect(img.src).toMatch(/^data:image\/svg/);
+   }else expect(modal.querySelector('img')).toBeNull();
    expect(modal.querySelector("a")?.href).toBe("https://t.me/invoice/slug");
    expect(calls).not.toContain("link");
    window.dispatchEvent(new Event('focus'));
    await vi.waitFor(()=>expect(modal.textContent).toContain("Paid."));
+   expect(modal.querySelector('img')).toBeNull();
+   expect(modal.querySelector('a')).toBeNull();
+   expect(modal.querySelector('[role=timer]')).toBeNull();
    modal.dispatchEvent(new Event('close'));
    window.dispatchEvent(new Event('focus'));
    expect(checks).toBe(1);
- }finally{modal.dispatchEvent(new Event('close'));delete (window as any).shopOpen;delete (window as any).shopInit;document.body.replaceChildren()}
+ }finally{agent.mockRestore();delete (window as any).threadsInvoiceQR;modal.dispatchEvent(new Event('close'));delete (window as any).shopOpen;delete (window as any).shopInit;document.body.replaceChildren()}
 });

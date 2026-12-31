@@ -65,7 +65,22 @@ async function call(action,data={}){
 }
 let initializing,pendingRecovery
 window.shopInit=()=>initializing||(initializing=call('init').then(v=>{if(v.recovery)pendingRecovery=v.recovery}).catch(e=>{initializing=null;throw e}))
-let countdown,stopPayment
+let countdown,stopPayment,qrLoading
+function qrGenerator(){
+ if(window.threadsInvoiceQR)return Promise.resolve(window.threadsInvoiceQR)
+ if(!qrLoading)qrLoading=new Promise((resolve,reject)=>{
+   const script=document.createElement('script')
+   script.src='/assets/invoice-qr-v1.js'
+   script.onload=()=>window.threadsInvoiceQR?resolve(window.threadsInvoiceQR):reject()
+   script.onerror=()=>reject()
+   document.head.appendChild(script)
+ }).catch(err=>{qrLoading=null;throw err})
+ return qrLoading
+}
+function onPhone(){
+ return navigator.userAgentData?.mobile===true || /Android.*Mobile|iPhone|iPod|Windows Phone/i.test(navigator.userAgent) ||
+   (navigator.maxTouchPoints>0 && window.matchMedia?.('(max-width: 760px)').matches)
+}
 function stopTimer(){if(stopPayment)stopPayment();clearInterval(countdown);countdown=undefined}
 modal.addEventListener('close',()=>{stopTimer();body.replaceChildren()})
 window.shopOpen=async function(mode,retry,selected){
@@ -124,27 +139,58 @@ window.shopOpen=async function(mode,retry,selected){
  stopTimer()
  if(r.invoiceUrl){
    if(currency!=='XTR'||!r.invoiceUrl.startsWith('https://t.me/'))throw new ShopNotice(tr('Счёт недоступен','Invoice unavailable'))
+   if(!modal.open)return
    body.replaceChildren()
-   line(label).style.fontWeight='700'
-   line(tr('Подтвердите оплату в Telegram и вернитесь в эту вкладку. Доступ обновится автоматически. Не пересылайте счёт.','Confirm payment in Telegram and return to this tab. Access updates automatically. Do not forward the invoice.'))
-   const a=document.createElement('a')
-   a.href=r.invoiceUrl;a.target='_blank';a.rel='noopener noreferrer';a.className='btn-sharp btn-sharp-primary'
-   a.textContent=tr('Открыть счёт в Telegram','Open Telegram invoice')
-   a.onclick=()=>track(p,currency,'redirect')
-   body.appendChild(a)
-   const state=line(tr('Ожидаем оплату…','Waiting for payment…'))
-   state.setAttribute('role','status')
+   modal.scrollTop=0
+   const mobile=onPhone()
    const expires=Number(r.expires)
-   line(tr('Счёт действует до ','Invoice valid until ')+when(expires))
-   let stopped=false,busy=false,timer,attempts=0
+   const deadline=Date.now()+expires-Number(r.serverNow||Date.now())
+   const section=document.createElement('section')
+   section.style.cssText='text-align:center;display:grid;justify-items:center;gap:10px;line-height:1.4'
+   body.appendChild(section)
+   function item(tag,text,css){
+     const el=document.createElement(tag);el.textContent=text;el.style.cssText='margin:0;'+css
+     section.appendChild(el);return el
+   }
+   const parts=label.split(' · ')
+   const amount=parts.length>1?parts.pop():''
+   item('p',parts.join(' · '),'font-size:15px;font-weight:600')
+   item('strong',amount,'font-size:26px;letter-spacing:-.4px')
+   const hint=item('p',tr('Подтвердите оплату в Telegram и вернитесь в эту вкладку.','Confirm payment in Telegram and return to this tab.'),'font-size:14px')
+   const a=item('a',tr('Открыть счёт в Telegram','Open Telegram invoice'),'display:inline-flex;justify-content:center;align-items:center;width:100%;padding:12px;box-sizing:border-box;white-space:normal;height:auto')
+   a.href=r.invoiceUrl;a.target='_blank';a.rel='noopener noreferrer';a.className='btn-sharp btn-sharp-primary'
+   a.onclick=()=>track(p,currency,'redirect')
+   const state=item('p',tr('Ожидаем оплату…','Waiting for payment…'),'font-size:14px;font-weight:600')
+   state.setAttribute('role','status')
+   const clock=item('p','','font-size:14px;font-variant-numeric:tabular-nums')
+   clock.setAttribute('role','timer')
+   const caution=item('small',tr('Доступ появится в этом браузере. Не пересылайте счёт.','Access will appear in this browser. Do not share the invoice.'),'font-size:12px;opacity:.85')
+   let stopped=false,busy=false,timer,attempts=0,qr,ticker,closed=false
+   function hideInvoice(){
+     closed=true;clearInterval(ticker)
+     qr?.remove();hint.remove();clock.remove();a.remove();caution.remove()
+   }
+   function tick(){
+     const left=Math.max(0,Math.ceil((deadline-Date.now())/1000))
+     clock.textContent=tr('Счёт действует ещё ','Invoice expires in ')+[Math.floor(left/60),left%60].map(v=>String(v).padStart(2,'0')).join(':')
+     if(left===0){
+       hideInvoice()
+       state.textContent=tr('Срок счёта истёк. Проверяем оплату…','Invoice expired. Checking payment…')
+       check()
+     }
+   }
    function stop(){
-     stopped=true;clearTimeout(timer)
+     stopped=true;clearTimeout(timer);clearInterval(ticker)
      document.removeEventListener('visibilitychange',wake)
      window.removeEventListener('focus',wake)
      window.removeEventListener('pageshow',wake)
      stopPayment=undefined
    }
-   function wake(){if(!document.hidden)check()}
+   function wake(){
+     if(document.hidden)return
+     if(!closed)tick()
+     check()
+   }
    async function check(){
      if(busy||stopped)return
      if(!modal.open||!state.isConnected){stop();return}
@@ -154,14 +200,17 @@ window.shopOpen=async function(mode,retry,selected){
        if(stopped)return
        if(result.status==='fulfilled'){
          stop()
-         if(p==='watch')return shopOpen('account')
-         location.reload();return
+         hideInvoice()
+         state.textContent=tr('Оплата прошла. Доступ открыт.','Payment received. Access is active.')
+         verify.remove()
+         setTimeout(()=>{if(modal.open&&state.isConnected){if(p==='watch')shopOpen('account');else location.reload()}},1000)
+         return
        }
        if(result.status==='paid'){
-         a.hidden=true;a.style.display='none'
+         hideInvoice()
          state.textContent=tr('Оплачено. Готовим покупку.','Paid. Preparing your purchase.')
        }else if(!['pending','created'].includes(result.status)){
-         stop();a.remove()
+         stop();hideInvoice();verify.remove()
          state.textContent=tr('Счёт закрыт. Проверьте покупки или выберите тариф заново.','Invoice closed. Check purchases or choose a plan again.')
          button(tr('Тарифы','Pricing'),()=>shopOpen('prices'))
          return
@@ -169,17 +218,30 @@ window.shopOpen=async function(mode,retry,selected){
      }catch{if(!stopped)state.textContent=tr('Повторяем проверку оплаты…','Retrying payment check…')}
      finally{
        busy=false
-       if(!stopped&&Date.now()<expires+60000&&!document.hidden)timer=setTimeout(check,++attempts<6?4000:15000)
+       if(!stopped&&Date.now()<deadline+60000&&!document.hidden)timer=setTimeout(check,++attempts<6?4000:15000)
      }
    }
    stopPayment=stop
    document.addEventListener('visibilitychange',wake)
    window.addEventListener('focus',wake)
    window.addEventListener('pageshow',wake)
-   button(tr('Проверить оплату','Check payment'),check)
+   const verify=button(tr('Проверить оплату','Check payment'),check)
    button(tr('Мои покупки','My purchases'),()=>shopOpen('account'))
    timer=setTimeout(wake,3000)
-   a.click()
+   ticker=setInterval(tick,1000);tick()
+   if(closed)return
+   if(mobile){a.click();return}
+   qrGenerator().then(generate=>{
+     if(stopped||closed||!a.isConnected)return
+     qr=document.createElement('img')
+     qr.alt=tr('QR-код счёта Telegram Stars','Telegram Stars invoice QR code')
+     qr.style.cssText='display:block;width:min(224px,100%,32vh);height:auto;aspect-ratio:1;border-radius:10px;background:white;filter:none'
+     const fallback=hint.textContent
+     qr.onerror=()=>{qr.remove();hint.textContent=fallback}
+     qr.src=generate(r.invoiceUrl)
+     hint.textContent=tr('Отсканируйте код камерой телефона и подтвердите оплату в Telegram.','Scan with your phone camera and confirm payment in Telegram.')
+     section.insertBefore(qr,hint)
+   }).catch(()=>{ /* The direct Telegram link remains available. */ })
    return
  }
  if(!r.sent){track(p,currency,'redirect');location.assign(r.url);return}

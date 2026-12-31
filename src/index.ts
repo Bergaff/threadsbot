@@ -1,3 +1,4 @@
+import {invoiceQrScript} from "./invoiceQrAsset";
 import {browserMode,budgetResponse,moscowDay} from "./browserBudget";
 import {markStoreAuthorRestricted, clearStoreAuthorRestriction} from "./storeRestrictions";
 import {starUpdate} from "./storeStars";
@@ -275,6 +276,13 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     // Сеть подгружает его, когда ей нечего показать. Отдаём безобидную заглушку.
     // Стоит в самом начале: до аналитики, антибот-фильтра и профильных роутов.
     // ==========================================
+    if (lowerPath === "/assets/invoice-qr-v1.js") {
+      return new Response(invoiceQrScript,{headers:{
+        "Content-Type":"application/javascript; charset=utf-8",
+        "X-Content-Type-Options":"nosniff",
+        "Cache-Control":"public, max-age=31536000, immutable"
+      }});
+    }
     if (lowerPath === "/fallback.js") {
       return renderFallbackScript(request);
     }

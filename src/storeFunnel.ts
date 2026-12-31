@@ -39,7 +39,7 @@ export async function funnelReport(db:D1Database,env?:Env) {
       count(DISTINCT CASE WHEN step='link' THEN owner_id END) AS Привязка,
       count(DISTINCT CASE WHEN step='linked' THEN owner_id END) AS Привязали,
       count(DISTINCT CASE WHEN step='order' THEN owner_id END) AS Заказ,
-      count(DISTINCT CASE WHEN step='redirect' THEN owner_id END) AS Переход,
+      count(DISTINCT CASE WHEN step IN ('redirect','precheck') THEN owner_id END) AS Переход,
       count(DISTINCT CASE WHEN step='precheck' THEN owner_id END) AS Предпроверка,
       count(DISTINCT CASE WHEN step IN ('paid','fulfilled','refund_pending','refunded') THEN owner_id END) AS Оплатили,
       count(DISTINCT CASE WHEN step='fulfilled' THEN owner_id END) AS Выдано,
@@ -98,7 +98,7 @@ export async function salesSummary(env:Env,now=Date.now()){
     ), people AS (
       SELECT owner_id,max(step='impression') seen,max(step='open') opened,max(step='view') viewed,
       max(step='select') chosen,max(step='click') clicked,max(step='bot_open') bot,
-      max(step='linked') linked,max(step='redirect') sent,max(step='charged') paid,
+      max(step='linked') linked,max(step IN ('redirect','precheck')) sent,max(step='charged') paid,
       max(step='trial') trial,max(step='error') failed
       FROM events WHERE ${realOwner(env,"owner_id")} GROUP BY owner_id
     ) SELECT sum(seen) seen,sum(opened) opened,sum(viewed) viewed,sum(chosen) chosen,sum(clicked) clicked,
