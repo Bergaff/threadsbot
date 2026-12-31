@@ -60,13 +60,13 @@ async function call(action,data={}){
  }
  if(!v.ok&&action==='checkout'&&['expired_invoice','check_status'].includes(v.error))return {closed:v.error}
  if(!v.ok&&v.error==='pending'&&action==='buy')return {pending:true}
- if(!v.ok)throw new ShopNotice(({trial_used:tr('Пробный период уже использован или есть подписка.','Trial already used or subscription active.'),trial_unavailable:tr('Пробный период сейчас недоступен.','Trials are currently unavailable.'),rate_limited:tr('Слишком много попыток. Попробуйте через 10 минут.','Too many attempts. Please try again in 10 minutes.'),rate_unavailable:'Exchange rate unavailable. Reopen pricing or try later.',price_changed:tr('Цена изменилась. Откройте тарифы заново.','Price changed. Reopen pricing to confirm.'),payment_failed:tr('Не удалось создать счёт. Попробуйте позже.','Could not create the payment. Please try again later.'),short:tr('Пока нет подтверждённых постов сверх ${COMMERCE_POLICY.freePosts}','No confirmed posts beyond ${COMMERCE_POLICY.freePosts}'),refresh_profile:tr('Обновите профиль и повторите','Refresh the profile first'),code:tr('Неверный код, ссылка истекла или открыта другая сессия. Получите новую ссылку и используйте последний код из бота.','Incorrect code, expired link, or a different browser session. Get a new link and use the latest code from the bot.'),pending:tr('Откройте «Мои покупки», чтобы продолжить оплату.','Open My purchases to resume payment.'),check_status:tr('Обновите список покупок.','Refresh your purchases.'),missing_url:tr('Не удалось открыть счёт. Повторите позже или напишите в поддержку /paysupport.','Unable to open checkout. Retry later or contact /paysupport.'),limit:tr('Лимит исчерпан','Limit reached'),already_active:tr('Уже оплачено','Already active')})[v.error]||tr('Действие недоступно. Проверьте покупки.','Unavailable. Check your purchases.'))
+ if(!v.ok)throw new ShopNotice(({invoice:tr('Не удалось создать счёт Telegram. Попробуйте ещё раз.','Could not create a Telegram invoice. Please try again.'),trial_used:tr('Пробный период уже использован или есть подписка.','Trial already used or subscription active.'),trial_unavailable:tr('Пробный период сейчас недоступен.','Trials are currently unavailable.'),rate_limited:tr('Слишком много попыток. Попробуйте через 10 минут.','Too many attempts. Please try again in 10 minutes.'),rate_unavailable:'Exchange rate unavailable. Reopen pricing or try later.',price_changed:tr('Цена изменилась. Откройте тарифы заново.','Price changed. Reopen pricing to confirm.'),payment_failed:tr('Не удалось создать счёт. Попробуйте позже.','Could not create the payment. Please try again later.'),short:tr('Пока нет подтверждённых постов сверх ${COMMERCE_POLICY.freePosts}','No confirmed posts beyond ${COMMERCE_POLICY.freePosts}'),refresh_profile:tr('Обновите профиль и повторите','Refresh the profile first'),code:tr('Неверный код, ссылка истекла или открыта другая сессия. Получите новую ссылку и используйте последний код из бота.','Incorrect code, expired link, or a different browser session. Get a new link and use the latest code from the bot.'),pending:tr('Откройте «Мои покупки», чтобы продолжить оплату.','Open My purchases to resume payment.'),check_status:tr('Обновите список покупок.','Refresh your purchases.'),missing_url:tr('Не удалось открыть счёт. Повторите позже или напишите в поддержку /paysupport.','Unable to open checkout. Retry later or contact /paysupport.'),limit:tr('Лимит исчерпан','Limit reached'),already_active:tr('Уже оплачено','Already active')})[v.error]||tr('Действие недоступно. Проверьте покупки.','Unavailable. Check your purchases.'))
  return v
 }
 let initializing,pendingRecovery
 window.shopInit=()=>initializing||(initializing=call('init').then(v=>{if(v.recovery)pendingRecovery=v.recovery}).catch(e=>{initializing=null;throw e}))
-let countdown
-function stopTimer(){clearInterval(countdown);countdown=undefined}
+let countdown,stopPayment
+function stopTimer(){if(stopPayment)stopPayment();clearInterval(countdown);countdown=undefined}
 modal.addEventListener('close',()=>{stopTimer();body.replaceChildren()})
 window.shopOpen=async function(mode,retry,selected){
  stopTimer()
@@ -81,7 +81,7 @@ window.shopOpen=async function(mode,retry,selected){
    line(code).style.userSelect='all'
    button(tr('Я сохранил код','I saved the code'),async()=>{await call('confirm_recovery',{code});pendingRecovery=null;await shopOpen(next||'account')})
  }
- if(pendingRecovery){showCode(pendingRecovery,mode);return}
+ if(pendingRecovery && mode==='account'){showCode(pendingRecovery,mode);return}
  const v={web:[],stars:{},...await call('status')}
  if(mode!=='account')call('metric',{event:'open'}).catch(()=>{})
  const trialActive=v.trial&&Date.parse(v.trial.expires_at)>Date.now()
@@ -122,6 +122,66 @@ window.shopOpen=async function(mode,retry,selected){
  if(mode==='prices'&&premium)line(tr('Premium активен. Подробности в «Моих покупках».','Premium is active. See My purchases for details.'))
  function pay(r,p,label,currency){
  stopTimer()
+ if(r.invoiceUrl){
+   if(currency!=='XTR'||!r.invoiceUrl.startsWith('https://t.me/'))throw new ShopNotice(tr('Счёт недоступен','Invoice unavailable'))
+   body.replaceChildren()
+   line(label).style.fontWeight='700'
+   line(tr('Подтвердите оплату в Telegram и вернитесь в эту вкладку. Доступ обновится автоматически. Не пересылайте счёт.','Confirm payment in Telegram and return to this tab. Access updates automatically. Do not forward the invoice.'))
+   const a=document.createElement('a')
+   a.href=r.invoiceUrl;a.target='_blank';a.rel='noopener noreferrer';a.className='btn-sharp btn-sharp-primary'
+   a.textContent=tr('Открыть счёт в Telegram','Open Telegram invoice')
+   a.onclick=()=>track(p,currency,'redirect')
+   body.appendChild(a)
+   const state=line(tr('Ожидаем оплату…','Waiting for payment…'))
+   state.setAttribute('role','status')
+   const expires=Number(r.expires)
+   line(tr('Счёт действует до ','Invoice valid until ')+when(expires))
+   let stopped=false,busy=false,timer,attempts=0
+   function stop(){
+     stopped=true;clearTimeout(timer)
+     document.removeEventListener('visibilitychange',wake)
+     window.removeEventListener('focus',wake)
+     window.removeEventListener('pageshow',wake)
+     stopPayment=undefined
+   }
+   function wake(){if(!document.hidden)check()}
+   async function check(){
+     if(busy||stopped)return
+     if(!modal.open||!state.isConnected){stop();return}
+     clearTimeout(timer);busy=true
+     try{
+       const result=await call('payment_status',{order:r.order})
+       if(stopped)return
+       if(result.status==='fulfilled'){
+         stop()
+         if(p==='watch')return shopOpen('account')
+         location.reload();return
+       }
+       if(result.status==='paid'){
+         a.hidden=true;a.style.display='none'
+         state.textContent=tr('Оплачено. Готовим покупку.','Paid. Preparing your purchase.')
+       }else if(!['pending','created'].includes(result.status)){
+         stop();a.remove()
+         state.textContent=tr('Счёт закрыт. Проверьте покупки или выберите тариф заново.','Invoice closed. Check purchases or choose a plan again.')
+         button(tr('Тарифы','Pricing'),()=>shopOpen('prices'))
+         return
+       }
+     }catch{if(!stopped)state.textContent=tr('Повторяем проверку оплаты…','Retrying payment check…')}
+     finally{
+       busy=false
+       if(!stopped&&Date.now()<expires+60000&&!document.hidden)timer=setTimeout(check,++attempts<6?4000:15000)
+     }
+   }
+   stopPayment=stop
+   document.addEventListener('visibilitychange',wake)
+   window.addEventListener('focus',wake)
+   window.addEventListener('pageshow',wake)
+   button(tr('Проверить оплату','Check payment'),check)
+   button(tr('Мои покупки','My purchases'),()=>shopOpen('account'))
+   timer=setTimeout(wake,3000)
+   a.click()
+   return
+ }
  if(!r.sent){track(p,currency,'redirect');location.assign(r.url);return}
  body.replaceChildren()
  line(label)
@@ -265,8 +325,10 @@ window.shopOpen=async function(mode,retry,selected){
  if(p!=='watch')line(tr('До 100 доступных публикаций на профиль, включая первые 30.','Up to 100 available posts per profile, including the first 30.'))
  if(p==='watch'||p==='premium')line(tr('Уведомления о новых публикациях приходят в Telegram. Проверяем примерно раз в 6 часов.','Get new post alerts in Telegram. We check about every 6 hours.'))
  if(isRenew)line(tr('Срок добавится к окончанию действующего тарифа. Новые права независимы от прежних.','The duration is added after the current plan expires. The new rights remain independent.'))
- if(lang==='en'&&v.linked&&selected===p)line('Step 3 of 3 · Pay in Telegram').style.fontWeight='700'
- line(tr('Выберите способ оплаты. Без автопродления.',v.linked?'Select Pay with Telegram Stars to send an invoice to your linked bot. Then pay in Telegram and return here. One-time payment; no automatic renewal.':'Select Continue to connect Telegram for free. After connecting, return here to send and pay the invoice. One-time payment; no automatic renewal.'))
+ if(lang==='en'&&p==='watch'&&v.linked&&selected===p)line('Step 3 of 3 · Pay in Telegram').style.fontWeight='700'
+ if(p==='premium'&&!v.linked)line(tr('Для уведомлений после покупки подключите Telegram в «Моих покупках».','For alerts, connect Telegram in My purchases after payment.'))
+ if(p!=='watch')line(tr('Оплата Stars откроется в Telegram. Вернитесь в эту вкладку после оплаты.','Pay directly in Telegram, then return to this tab. No linking code required.'))
+ else line(tr('Выберите способ оплаты. Без автопродления.',v.linked?'Select Pay with Telegram Stars to send an invoice to your linked bot. Then pay in Telegram and return here. One-time payment; no automatic renewal.':'Select Continue to connect Telegram for free. After connecting, return here to send and pay the invoice. One-time payment; no automatic renewal.'))
  for(const method of ['web','stars']){
  if(method==='web'&&!card||method==='stars'&&!hasStars)continue
 
@@ -274,7 +336,7 @@ window.shopOpen=async function(mode,retry,selected){
  const amountMinor=currency==='XTR'?v.stars[p]:terms[p].amountMinor
  const shown=money(amountMinor,currency)
  const label=names[p]+' · '+shown
- const choice=button((method==='web'?tr('Картой','RollyPay'):lang==='en'?(v.linked?'Pay with Telegram Stars':'Continue to connect Telegram'):'Telegram Stars')+' · '+shown,async()=>{
+ const choice=button((method==='web'?tr('Картой','RollyPay'):lang==='en'?(p==='watch'&&!v.linked?'Continue to connect Telegram':'Pay with Telegram Stars'):'Telegram Stars')+' · '+shown,async()=>{
  track(p,currency,'click')
  try{
  if(order){
@@ -293,7 +355,7 @@ window.shopOpen=async function(mode,retry,selected){
      return
    }
  }
- if((p==='watch'||method==='stars')&&!v.linked)return await connect(label,p,currency)
+ if(p==='watch'&&!v.linked)return await connect(label,p,currency)
  const r=await call('buy',{product:p,method,currency,amountMinor:String(amountMinor),...(isRenew?{renew:'1'}:{})})
  if(r.pending){track(p,currency,'blocked');return shopOpen('account')}
  return pay(r,p,label,currency)

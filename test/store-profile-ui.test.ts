@@ -50,7 +50,7 @@ it.each(["ru","en"] as const)("shows card and Telegram prices before linking (%s
   modal.showModal=()=>{modal.open=true};
   const items=["history","day","export","watch","premium"];
   const fetch=vi.fn(async()=>({json:async()=>({ok:true,active:items,web:items,plans:[],count:31,linked:false,
-    stars:{history:20,day:30,export:35,watch:60,premium:90},rubQuotes:{history:10000,day:12900,watch:19900,premium:29900},webCurrency:lang==="ru"?"RUB":"EUR",startParameter:"test"})}));
+    stars:{history:20,day:30,export:35,watch:60,premium:90},rubQuotes:{history:10000,day:12900,watch:19900,premium:29900},webCurrency:lang==="ru"?"RUB":"EUR",startParameter:"test",invoiceUrl:"https://t.me/$test",expires:Date.now()+900000,order:"xshop_test"})}));
   new Function("fetch",js.split("</script>")[0])(fetch);
   try {
     await (window as any).shopOpen("prices");
@@ -68,9 +68,11 @@ it.each(["ru","en"] as const)("shows card and Telegram prices before linking (%s
       expect(modal.textContent).toContain("150 extra posts");
       expect(modal.textContent).toContain("72h");
     }
+    modal.addEventListener("click",event=>{if(event.target instanceof HTMLAnchorElement)event.preventDefault()});
     modal.querySelector<HTMLButtonElement>('[data-stars="history"]')!.click();
-    await vi.waitFor(()=>expect(modal.querySelector("a")?.href).toBe("https://t.me/threadsreaderbot?start=test"));
-    expect(modal.querySelector("input")?.maxLength).toBe(6);
+    await vi.waitFor(()=>expect(modal.querySelector("a")?.href).toBe("https://t.me/$test"));
+    expect(modal.querySelector("input")).toBeNull();
+    modal.dispatchEvent(new Event('close'));
   } finally {
     sessionStorage.clear();
     delete (window as any).shopOpen;
@@ -263,7 +265,7 @@ it("does not resume old card orders in English",async()=>{
  }finally{document.body.replaceChildren();delete (window as any).shopOpen;delete (window as any).shopInit}
 });
 
-it("shows the initial recovery code before shopping and retries confirmation without losing it",async()=>{
+it("shows the initial recovery code in the account and retries confirmation without losing it",async()=>{
  const {storePanel}=await import("../src/storeUi");
  const [markup,js]=storePanel("author","ru").split("<script>");
  document.body.innerHTML=markup;
@@ -276,7 +278,7 @@ it("shows the initial recovery code before shopping and retries confirmation wit
  });
  new Function('fetch',js.split('</script>')[0])(fetch);
  try{
-  await (window as any).shopOpen('prices');
+  await (window as any).shopOpen('account');
   expect(modal.textContent).toContain(code);expect(actions).toEqual(['init']);
   const save=()=>Array.from(modal.querySelectorAll('button')).find(b=>b.textContent==='Я сохранил код')!;
   save().click();await vi.waitFor(()=>expect(modal.querySelector('[role=alert]')).not.toBeNull());
@@ -325,7 +327,7 @@ it.each(['history','watch','premium'] as const)('offers explicit %s renewal with
  }finally{document.body.replaceChildren();delete (window as any).shopOpen;delete (window as any).shopInit;}
 });
 
-it("guides English Stars checkout through linking, invoice and payment confirmation",async()=>{
+it("guides English watch checkout through linking, invoice and payment confirmation",async()=>{
  const {storePanel}=await import("../src/storeUi");
  const [markup,js]=storePanel("author","en").split("<script>");
  document.body.innerHTML=markup;
@@ -338,14 +340,14 @@ it("guides English Stars checkout through linking, invoice and payment confirmat
    if(action==="link")return {json:async()=>({ok:true,startParameter:"test"})};
    if(action==="confirm"){linked=true;return {json:async()=>({ok:true})}}
    if(action==="buy")return {json:async()=>({ok:true,sent:true,order:"xshop_test"})};
-   return {json:async()=>({ok:true,linked,plans:[],orders:paid?[{id:"xshop_test",status:"paid"}]:[],active:["day"],stars:{day:30},web:[]})};
+   return {json:async()=>({ok:true,linked,plans:[],orders:paid?[{id:"xshop_test",status:"paid"}]:[],active:["watch"],stars:{watch:60},web:[]})};
  });
  new Function("fetch",js.split("</script>")[0])(fetch);
  const click=(text:string)=>Array.from(modal.querySelectorAll("button")).find(b=>b.textContent?.includes(text))!.click();
  try{
    await (window as any).shopOpen("prices");
    expect(modal.textContent).not.toContain("Connect Telegram");
-   click("All profiles and comments");
+   click("Telegram alerts");
    expect(modal.textContent).toContain("Continue to connect Telegram");
    expect(Array.from(modal.querySelectorAll("button")).some(b=>b.textContent==="My purchases")).toBe(false);
    click("Continue to connect Telegram");
@@ -353,7 +355,7 @@ it("guides English Stars checkout through linking, invoice and payment confirmat
    expect(modal.querySelector("details")?.textContent).toContain("Get a new link");
    modal.querySelector<HTMLInputElement>("input")!.value="123456";
    click("Confirm code");
-   await vi.waitFor(()=>expect(modal.querySelector('[data-stars="day"]')?.textContent).toContain("Pay with Telegram Stars"));
+   await vi.waitFor(()=>expect(modal.querySelector('[data-stars="watch"]')?.textContent).toContain("Pay with Telegram Stars"));
    expect(calls).not.toContain("buy");
    click("Pay with Telegram Stars");
    await vi.waitFor(()=>expect(modal.textContent).toContain("Open Telegram invoice"));
@@ -388,4 +390,39 @@ it.each(["ru","en"])("links Telegram and starts a trial without billing (%s)",as
    await vi.waitFor(()=>expect(modal.textContent).toContain("/tracks"));
    expect(actions.filter(a=>a!=="metric")).toEqual(["init","status","link","confirm","trial"]);
  }finally{sessionStorage.clear();delete (window as any).shopOpen;delete (window as any).shopInit;document.body.replaceChildren()}
+});
+
+it("keeps a direct invoice available when navigation is blocked and checks on focus",async()=>{
+ const {storePanel}=await import("../src/storeUi");
+ const [markup,js]=storePanel("author","en").split("<script>");
+ document.body.innerHTML=markup;
+ const modal=document.querySelector("dialog")!;
+ modal.showModal=()=>{modal.open=true};
+ let opens=0,checks=0;
+ modal.addEventListener("click",e=>{if(e.target instanceof HTMLAnchorElement){e.preventDefault();opens++}});
+ const calls:string[]=[];
+ const fetch=vi.fn(async(_:string,init:RequestInit)=>{
+   const data=JSON.parse(String(init.body));calls.push(data.action);
+   if(data.action==="init")return {json:async()=>({ok:true,recovery:"a".repeat(43)})};
+   if(data.action==="buy")return {json:async()=>({ok:true,order:"xshop_direct",invoiceUrl:"https://t.me/invoice/slug",expires:Date.now()+900000})};
+   if(data.action==="payment_status"){
+     expect(data.order).toBe("xshop_direct");checks++;
+     return {json:async()=>({ok:true,status:"paid"})};
+   }
+   return {json:async()=>({ok:true,plans:[],orders:[],linked:false,active:["day"],stars:{day:30}})};
+ });
+ new Function("fetch",js.split("</script>")[0])(fetch);
+ try{
+   await (window as any).shopOpen("prices");
+   modal.querySelector<HTMLButtonElement>('[data-plan="day"]')!.click();
+   modal.querySelector<HTMLButtonElement>('[data-stars="day"]')!.click();
+   await vi.waitFor(()=>expect(opens).toBe(1));
+   expect(modal.querySelector("a")?.href).toBe("https://t.me/invoice/slug");
+   expect(calls).not.toContain("link");
+   window.dispatchEvent(new Event('focus'));
+   await vi.waitFor(()=>expect(modal.textContent).toContain("Paid."));
+   modal.dispatchEvent(new Event('close'));
+   window.dispatchEvent(new Event('focus'));
+   expect(checks).toBe(1);
+ }finally{modal.dispatchEvent(new Event('close'));delete (window as any).shopOpen;delete (window as any).shopInit;document.body.replaceChildren()}
 });

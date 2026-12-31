@@ -44,7 +44,7 @@ for(const p of ['history','day','export','watch','premium']){
  check((await s("SELECT status FROM commerce_orders WHERE id=?",id).first()).status==='fulfilled','fulfill '+p)
  if(p==='history'){
  check(!t.authorBound&&t.durationSeconds===259200&&t.extraPosts===150,'Mini terms')
- check((await telegramPlan(db,123)).product==='history','linked Mini')
+ check((await telegramPlan(db,123))?.product==='history','linked Mini')
  const sample=(prefix,n)=>Array.from({length:n},(_,i)=>({id:prefix+'post'+i}))
  const time=Date.now()
  const read=(a,n)=>readExtras(db,user,a,sample(a,n),time)
@@ -175,7 +175,28 @@ check(!(await site('metric',{event:'paid'})).ok,'no client payment event')
 check((await s("SELECT n FROM store_funnel WHERE step='click' AND owner_id=?",starSession.ownerId).first()).n===2,'click count')
 const prices=await (await site('status')).json()
 check(prices.webCurrency==='XTR'&&prices.stars.day===30&&!prices.web.length,'Stars only')
-check(!(await site('buy')).ok,'unlinked purchase blocked')
+const direct=await (await site('buy')).json()
+check(direct.invoiceUrl?.startsWith("https://t.me/$"),'unlinked direct invoice')
+check((await (await site('checkout',{order:direct.order})).json()).invoiceUrl===direct.invoiceUrl,'resume same link')
+check(!(await site('buy')).ok,'duplicate invoice blocked')
+let approval=false
+const gate={answerPreCheckoutQuery:async(id,ok)=>{approval=ok},sendMessage:async()=>{}}
+const preDirect={id:'pre-direct',from:{id:789},currency:'XTR',total_amount:30,invoice_payload:direct.order}
+await starUpdate(starEnv,{pre_checkout_query:{...preDirect,total_amount:29}},gate)
+check(!approval,'wrong amount')
+await starUpdate(starEnv,{pre_checkout_query:preDirect},gate)
+check(approval&&!(await rights(db,starSession.ownerId,'a')).all,'precheckout reserves only')
+await starUpdate(starEnv,{pre_checkout_query:{...preDirect,id:'another',from:{id:333}}},gate)
+check(!approval,'forwarded invoice cannot be charged twice')
+const chargeDirect={...preDirect,telegram_payment_charge_id:'charge-direct'}
+await starUpdate(starEnv,{message:{from:{id:789},successful_payment:chargeDirect}},gate)
+await starUpdate(starEnv,{message:{from:{id:789},successful_payment:chargeDirect}},gate)
+check((await (await site('payment_status',{order:direct.order})).json()).status==='fulfilled','poll confirmed')
+check((await telegramPlan(db,789))?.product==='day'&&!await telegramPlan(db,333),'only verified payer has plan')
+check(!await s("SELECT 1 FROM commerce_watch_links WHERE owner_id=?",starSession.ownerId).first(),"no implicit account takeover")
+await starUpdate(starEnv,{message:{from:{id:789},refunded_payment:chargeDirect}},gate)
+check(!await telegramPlan(db,789)&&!(await rights(db,starSession.ownerId,'a')).all,'direct refund')
+
 const {startParameter}=await (await site('link',{author:'author'})).json()
 const msg={from:{id:789},chat:{id:789}}
 let code=''
@@ -194,8 +215,8 @@ check((await (await requestShop(second.sessionToken,'confirm',{code,token:second
 check((await s('SELECT count(*) n FROM commerce_watch_links WHERE telegram_user_id=?',789).first()).n===2,'both links preserved')
 check(!(await site('buy',{amountMinor:'1'})).ok,'wrong quote rejected')
 const invoice=await (await site('buy')).json()
-check(invoice.sent,'sent invoice '+JSON.stringify(invoice))
-check((await (await site('checkout',{order:invoice.order})).json()).sent,'resume Stars')
+check(invoice.invoiceUrl,'direct invoice '+JSON.stringify(invoice))
+check((await (await site('checkout',{order:invoice.order})).json()).invoiceUrl===invoice.invoiceUrl,'resume Stars')
 const pre={id:'pre',from:msg.from,invoice_payload:invoice.order,currency:'XTR',total_amount:30}
 let accepted=false
 await starUpdate(starEnv,{pre_checkout_query:pre},{answerPreCheckoutQuery:async(id,ok)=>{accepted=ok}})
@@ -207,7 +228,7 @@ const paidUpdate={message:{...msg,successful_payment:payment}}
 await starUpdate(starEnv,paidUpdate,bot)
 await starUpdate(starEnv,paidUpdate,bot)
 check((await rights(db,starSession.ownerId,'a')).all,'active stars purchase')
-check((await telegramPlan(db,789)).product==='day','bot sees day pass')
+check((await telegramPlan(db,789))?.product==='day','bot sees day pass')
 check(!await telegramPlan(db,987),'wrong user')
 check((await salesPage()).includes('Конверсия %</th></tr><tr><td>day</td><td>XTR</td><td>en</td><td>1</td><td>1</td><td>100</td>'),'deduplicated conversion')
 await starUpdate(starEnv,{message:{...msg,refunded_payment:payment}},bot)
@@ -216,8 +237,8 @@ check(!(await rights(db,starSession.ownerId,'a')).all,'refunded stars purchase r
 check(!await telegramPlan(db,789),'bot refund')
 const secondSite=async(action,extra={})=>storeApi(new Request('https://x.test/store/api',{method:'POST',headers:{cookie:commerceSessionCookie(second.sessionToken).split(';')[0],origin:'https://x.test','Content-Type':'application/json'},body:JSON.stringify({action,lang:'en',product:'day',method:'stars',amountMinor:'30',currency:'XTR',...extra})}),starEnv)
 const secondInvoice=await (await secondSite('buy')).json()
-check(secondInvoice.sent,'second browser can create its own invoice')
-const secondPre={...pre,invoice_payload:secondInvoice.order}
+check(secondInvoice.invoiceUrl,'second browser can create its own invoice')
+const secondPre={...pre,id:"pre2",invoice_payload:secondInvoice.order}
 accepted=false
 await starUpdate(starEnv,{pre_checkout_query:secondPre},{answerPreCheckoutQuery:async(id,ok)=>{accepted=ok}})
 check(accepted,'second browser invoice precheckout')
@@ -228,11 +249,13 @@ await starUpdate(starEnv,{message:{...msg,refunded_payment:secondPayment}},bot)
 check(!(await rights(db,second.ownerId,'a')).all,'second browser refund')
 
 const mini=await (await site('buy',{product:'history',amountMinor:'20',author:'alice'})).json()
-check(mini.sent,'new Mini Stars invoice')
+check(mini.invoiceUrl,'new Mini Stars invoice')
+await starUpdate(starEnv,{pre_checkout_query:{...pre,id:'pre3',total_amount:20,invoice_payload:mini.order}},gate)
+check(approval,'Mini precheckout')
 const miniPayment={...payment,invoice_payload:mini.order,total_amount:20,telegram_payment_charge_id:'mini-stars'}
 await starUpdate(starEnv,{message:{...msg,successful_payment:miniPayment}},bot)
 const linkedPlan=await telegramPlan(db,789)
-check(linkedPlan.product==='history'&&Date.parse(linkedPlan.expires_at)>Date.now()+259190000,'Mini active in bot for 72 hours')
+check(linkedPlan?.product==='history'&&Date.parse(linkedPlan.expires_at)>Date.now()+259190000,'Mini active in bot for 72 hours')
 const sharedPosts=Array.from({length:20},(_,i)=>({id:'testpost'+i}))
 await readExtras(db,linkedPlan.owner_id,'bob',sharedPosts)
 const status=await (await site('status')).json()
@@ -437,12 +460,13 @@ const mf = new Miniflare(
         return Response.json({payment_id:"pay-eur",order_id:checkoutId,amount:"49.00",payment_currency:"RUB",status:"created",pay_url:"https://pay.test/checkout"});
       }
       const body = await request.json();
-      if (request.url==="https://api.telegram.org/bottest/sendInvoice") {
-        assert.ok([789,901,902,903].includes(body.chat_id));
+      if (request.url==="https://api.telegram.org/bottest/createInvoiceLink") {
+        assert.equal(body.chat_id,undefined);
+        assert.equal(body.provider_token,"");
         assert.equal(body.currency,"XTR");
         assert.ok([20,30,60,90].includes(body.prices[0].amount));
         assert.match(body.payload,/^xshop_/);
-        return Response.json({ok:true,result:{message_id:123}});
+        return Response.json({ok:true,result:"https://t.me/$"+body.payload});
       }
       if(checkoutId)return Response.json({error:"currency intl_card private_data"},{status:400});
       checkoutId=body.order_id;

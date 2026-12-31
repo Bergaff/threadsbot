@@ -61,6 +61,13 @@ export class Telegram {
   answerPreCheckoutQuery(id: string, ok = true): Promise<unknown> {
     return this.call("answerPreCheckoutQuery", { pre_checkout_query_id: id, ok, ...(!ok?{error_message:"Invoice expired or unavailable"}:{}) });
   }
+  async createInvoiceLink(title:string,description:string,payload:string,amount:number):Promise<string>{
+    const url=await this.call<string>("createInvoiceLink",{
+      title,description,payload,provider_token:"",currency:"XTR",prices:[{label:title,amount}]
+    });
+    if(!/^https:\/\/t\.me\/(?:invoice\/|\$)[A-Za-z0-9_-]+$/.test(url))throw Error("Invalid Telegram invoice URL");
+    return url;
+  }
   sendInvoice(chat_id: number, title: string, description: string, payload: string, amount: number): Promise<unknown> {
     return this.call("sendInvoice", { chat_id, title, description, payload, provider_token: "", currency: "XTR", prices: [{ label: title, amount }] });
   }

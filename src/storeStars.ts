@@ -46,20 +46,26 @@ export async function starUpdate(
     now = new Date().toISOString();
   const s = (q: string, ...args: unknown[]) => db.prepare(q).bind(...args);
   const row = await s(
-    `SELECT o.*,l.telegram_user_id FROM commerce_orders o JOIN commerce_watch_links l ON l.owner_id=o.owner_id WHERE o.id=? AND o.currency='XTR'`,
+    `SELECT o.*,l.telegram_user_id,a.event_type AS payer FROM commerce_orders o
+    LEFT JOIN commerce_watch_links l ON l.owner_id=o.owner_id
+    LEFT JOIN commerce_payment_events a ON a.id='xtr:'||o.id AND a.provider='stars_precheck' WHERE o.id=? AND o.currency='XTR'`,
     order,
   ).first<{
     owner_id: string;
-    telegram_user_id: number;
+    telegram_user_id: number|null;
+    payer:string|null;
     product: CommerceProduct;
     amount_minor: number;
     status: string;
     terms_json: string;
     created_at: string;
   }>();
+  const direct=row?.terms_json && JSON.parse(row.terms_json).directStars===true;
+  const payer="payer:"+uid;
   const valid =
     row &&
-    row.telegram_user_id === uid &&
+    !!uid && (direct ? (pre ? (!row.telegram_user_id || row.telegram_user_id===uid) &&
+      (row.product!=="watch" || row.telegram_user_id===uid) : row.payer===payer) : row.telegram_user_id===uid) &&
     payment.currency === "XTR" &&
     row.amount_minor === payment.total_amount;
   if (pre) {
@@ -70,10 +76,19 @@ export async function starUpdate(
         "SELECT 1 FROM store_switch WHERE product=? AND stopped=1",
         row.product,
       ).first());
-    const allow =
+    let allow =
       enabled &&
       row.status === "pending" &&
       Date.now() - Date.parse(row.created_at) < 900000;
+    // A Telegram link is shareable. Approve only one checkout per order,
+    // allowing redelivery of the very same Telegram update.
+    if(allow && direct){
+      const lock="xtr:"+order;
+      await s(`INSERT OR IGNORE INTO commerce_payment_events
+        SELECT ?,'stars_precheck',?,o.id,?,? FROM commerce_orders o
+        WHERE o.id=? AND o.status='pending'`,lock,pre.id,payer,now,order).run();
+      allow=!!await s("SELECT 1 FROM commerce_payment_events WHERE id=? AND provider='stars_precheck' AND provider_event_id=? AND event_type=?",lock,pre.id,payer).first();
+    }
     await tg.answerPreCheckoutQuery(pre.id, !!allow);
     if (allow && row) await recordStep(db,row.owner_id,row.product,"XTR","precheck",
       JSON.parse(row.terms_json).lang==="en"?"en":"ru","");
@@ -104,6 +119,8 @@ export async function starUpdate(
     ]);
     return true;
   }
+  if(direct && await s("SELECT 1 FROM commerce_payment_charges WHERE order_id=? AND charge_id<>?",order,charge).first())
+    throw Error("Duplicate Stars charge");
   const result = await db.batch([
     s(
       "INSERT OR IGNORE INTO commerce_payment_charges VALUES('stars',?,?,?,'XTR',?)",
@@ -141,8 +158,8 @@ export async function starUpdate(
     await tg.sendMessage(
       uid,
       JSON.parse(row.terms_json).lang === "ru"
-        ? "Оплата принята. Проверить тариф в боте можно через /status. Вернитесь на сайт в том же браузере и нажмите «Проверить оплату». Помощь /paysupport"
-        : "Payment received. Check your plan with /status. Return to the same browser and tap Check payment. Help /paysupport",
-    );
+        ? "Оплата принята. Проверить тариф в боте можно через /status. Вернитесь на сайт в том же браузере. Статус обновится автоматически. Помощь /paysupport"
+        : "Payment received. Check your plan with /status. Return to the same browser. Payment status updates automatically. Help /paysupport",
+    ).catch(()=>console.warn("Stars receipt message unavailable"));
   return true;
 }

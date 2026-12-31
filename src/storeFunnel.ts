@@ -81,6 +81,8 @@ export function realOwner(env:Env,col:string){
   const ids=[...new Set([...adminIds(env),...excludedIds(env)])].filter(Number.isSafeInteger);
   const prefixes=(env.STORE_TEST_VISITORS||"").split(",").map(x=>x.trim()).filter(x=>/^[a-zA-Z0-9_-]{10}$/.test(x));
   return `${col} NOT IN (SELECT owner_id FROM commerce_watch_links WHERE telegram_user_id IN (${ids.join(",")||"0"}))
+    AND ${col} NOT IN (SELECT o.owner_id FROM commerce_payment_events a JOIN commerce_orders o ON o.id=a.order_id
+      JOIN commerce_payment_charges c ON c.order_id=o.id WHERE a.provider='stars_precheck' AND a.event_type IN (${ids.map(id=>"'payer:"+id+"'").join(",")||"''"}))
     AND ${col} NOT IN (SELECT owner_id FROM store_funnel WHERE step='test_owner')
     ${prefixes.map(x=>"AND substr("+col+",1,10)!='"+x+"'").join(" ")}`;
 }

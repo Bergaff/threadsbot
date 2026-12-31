@@ -77,9 +77,10 @@ export async function readExtras(db:D1Database,owner:string,author="",posts:Post
 // Read the original entitlement on every check so refunds and expiry take effect
 // in both clients without creating a second subscription or extending it twice.
 export async function telegramPlan(db:D1Database,uid:number) {
-  return db.prepare(`SELECT e.owner_id,e.product,e.expires_at FROM commerce_watch_links l
-    JOIN store_active e ON e.owner_id=l.owner_id
-    WHERE l.telegram_user_id=? AND (e.product IN ('premium','day') OR
+  return db.prepare(`SELECT e.owner_id,e.product,e.expires_at FROM store_active e
+    LEFT JOIN commerce_watch_links l ON e.owner_id=l.owner_id
+    LEFT JOIN commerce_payment_events a ON a.id='xtr:'||e.order_id AND a.provider='stars_precheck'
+    WHERE (CASE WHEN a.id IS NOT NULL THEN a.event_type='payer:'||CAST(?1 AS INTEGER) ELSE l.telegram_user_id=?1 END) AND (e.product IN ('premium','day') OR
       (e.product='history' AND e.author_id IS NULL))
     ORDER BY CASE e.product WHEN 'premium' THEN 0 WHEN 'day' THEN 1 ELSE 2 END,e.expires_at DESC LIMIT 1`)
     .bind(uid).first<{owner_id:string;product:"premium"|"day"|"history";expires_at:string}>();

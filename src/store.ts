@@ -472,6 +472,12 @@ export async function storeApi(req: Request, env: Env, admin=false) {
     await recordStep(db,owner,product,body.currency,body.event,lang,String(req.cf?.country || "--"));
     return json({ok:true});
   }
+  if(action==="payment_status" && body.order){
+    const row=await s("SELECT status,created_at FROM commerce_orders WHERE owner_id=? AND id=? AND currency='XTR'",owner,body.order)
+      .first<{status:string;created_at:string}>();
+    if(!row)return fail("check_status",404);
+    return json({ok:true,status:row.status==="pending"&&Date.parse(row.created_at)+900000<=now?"expired":row.status});
+  }
   const linked = !!(await s(
     "SELECT 1 FROM commerce_watch_links WHERE owner_id=?",
     owner,
@@ -515,7 +521,9 @@ export async function storeApi(req: Request, env: Env, admin=false) {
     if(lang==="en" && row.currency!=="XTR" && body.checkOnly!=="1")return fail("stars_only",409);
     if (row.currency==="XTR")
       return Date.parse(row.created_at)+900000>now
-        ? json({ok:true,sent:true,order:body.order}) : fail("check_status",409);
+        ? row.terminal==="stars_link" && row.payment_id
+          ? json({ok:true,invoiceUrl:row.payment_id,order:body.order,expires:Date.parse(row.created_at)+900000})
+          : json({ok:true,sent:true,order:body.order}) : fail("check_status",409);
     if (!row.payment_id || row.terminal !== env.ROLLYPAY_TERMINAL_ID) return fail("missing_url",409);
     const bill = await lookupRollyPayment(env,row.payment_id);
     if (!bill || bill.payment_id !== row.payment_id || bill.order_id !== body.order ||
@@ -720,13 +728,6 @@ export async function storeApi(req: Request, env: Env, admin=false) {
     return fail("unavailable");
   if (xtr && (body.currency !== "XTR" || body.amountMinor !== String(price)))
     return fail("price_changed", 409);
-  const link = xtr
-    ? await s(
-        "SELECT telegram_user_id FROM commerce_watch_links WHERE owner_id=?",
-        owner,
-      ).first<{ telegram_user_id: number }>()
-    : null;
-  if (xtr && !link) return fail("link_first");
   const order = (xtr ? "xshop_" : "shop_") + id(),
     stamp = iso(now);
   // Telegram pre-checkout rejects an invoice after 15 minutes. Release that checkout slot.
@@ -743,6 +744,7 @@ export async function storeApi(req: Request, env: Env, admin=false) {
     JSON.stringify({
       ...terms,
       lang,
+      ...(xtr?{directStars:true}:{}),
       amountMinor: price,
       currency: xtr ? "XTR" : terms.currency,
     }),
@@ -752,30 +754,20 @@ export async function storeApi(req: Request, env: Env, admin=false) {
     stamp,
   ).run();
   if (!created.meta.changes) return fail("pending", 409);
-  if (link) {
-    await s(
-      "UPDATE commerce_orders SET status='pending' WHERE id=? AND status='created'",
-      order,
-    ).run();
+  if (xtr) {
     try {
-      await new Telegram(env.TELEGRAM_TOKEN).sendInvoice(
-        link.telegram_user_id,
-        "Threads Viewer · " + (p==="history"?"Mini":p),
-        (p==="history"?(lang==="ru"?"150 дополнительных постов любых авторов · ":"150 extra posts across profiles · "):bound ? "@" + bound + " · " : "") +
-          terms.durationSeconds / 86400 +
-          (lang === "ru"
-            ? " дн. Без автопродления"
-            : " days, one-time payment"),
-        order,
-        price,
-      );
-      return json({ ok: true, sent: true, order });
+      const title="Threads Viewer · "+(p==="history"?"Mini":p);
+      const description=(bound?"@"+bound+" · ":"")+terms.durationSeconds/86400+
+        (lang==="ru"?" дн. Разовая оплата для браузера, где создан заказ. Не пересылайте счёт.":" days. One-time payment for the browser that created this order. Do not forward.");
+      const invoiceUrl=await new Telegram(env.TELEGRAM_TOKEN).createInvoiceLink(title,description,order,price);
+      await db.batch([
+        s("INSERT INTO store_invoices VALUES(?,?,'stars_link')",order,invoiceUrl),
+        s("UPDATE commerce_orders SET status='pending' WHERE id=? AND status='created'",order)
+      ]);
+      return json({ok:true,invoiceUrl,order,expires:now+900000});
     } catch {
-      await s(
-        "UPDATE commerce_orders SET status='failed' WHERE id=? AND status='pending'",
-        order,
-      ).run();
-      return fail("invoice", 502);
+      await s("UPDATE commerce_orders SET status='failed',updated_at=? WHERE id=? AND status='created'",iso(),order).run();
+      return fail("invoice",502);
     }
   }
   const back = new URL(
