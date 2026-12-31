@@ -63,6 +63,8 @@ export class Bot {
     await this.db.logEvent(uid,"subscribe",`stars:${plan.days}d`);
     await this.tg.sendMessage(cid,`🎉 <b>${text("paid",await this.lang(uid))}!</b> ${text("until",await this.lang(uid))} ${fmtDate(exp)}`);
     await this.webLink(m).catch(()=>{});
+    const author=m.successful_payment.invoice_payload?.match(/^sub_\d+_\d+:([a-z0-9._]{2,30})$/i)?.[1];
+    if(author&&cid===uid)await this.offerAuthorAlerts(uid,author).catch(()=>console.warn("Could not offer author alerts"));
     return;
   }
   // Платёжная поддержка доступна даже когда пользователь находится в другом диалоге поддержки.
@@ -78,13 +80,23 @@ export class Bot {
   if(isAdmin(this.env,uid)&&/^\d+\s+.+/s.test(raw)){const match=raw.match(/^(\d+)\s+(.+)$/s)!;await this.answerTicket(cid,Number(match[1]),match[2]);return}
   await this.username(m,raw);
  }
- private async subscriptionPlans(uid:number,cid:number){
+ private async offerAuthorAlerts(uid:number,author:string){
+    const en=(await this.lang(uid))==="en";
+    await this.tg.sendMessage(uid,en
+      ? `Get new public posts by <b>@${esc(author)}</b> here? This won’t follow the author on Threads. Manage alerts with /tracks.`
+      : `Получать здесь новые публичные посты <b>@${esc(author)}</b>? Ваш аккаунт в Threads не будет подписан на автора. Управление уведомлениями — /tracks.`,
+      kb([[{text:(en?"Enable alerts for @":"Включить уведомления для @")+author,callback_data:"alerts:"+author}]]));
+ }
+ private async subscriptionPlans(uid:number,cid:number,author?:string){
     const lang=await this.lang(uid);
     const isEn = lang==="en";
-    const title = isEn ? "Choose a subscription in Telegram Stars. Also works on the linked website." : "Выберите подписку за Telegram Stars. Действует и на привязанном сайте.";
+    const title = author ? (isEn
+      ? `<b>Telegram alerts for @${esc(author)}</b>\n\nChoose a bot plan in Stars. After payment, tap “Enable alerts” to receive new public posts here. Your Threads account won’t follow this author. The plan also works on the linked website.`
+      : `<b>Уведомления о новых постах @${esc(author)} в Telegram</b>\n\nВыберите тариф бота за звёзды. После оплаты нажмите «Включить уведомления», чтобы получать сюда новые публичные посты. Ваш аккаунт в Threads не будет подписан на автора. Тариф действует и на привязанном сайте.`)
+      : isEn ? "Choose a subscription in Telegram Stars. Also works on the linked website." : "Выберите подписку за Telegram Stars. Действует и на привязанном сайте.";
     const siteUrl = this.env.SITE_URL || "https://threadsviewer.online";
     const rows = PLANS.map((p) => [
-      {text: `${planDuration(p, isEn ? "en" : "ru")} — ${p.stars} ⭐`, callback_data:`sub:stars:${p.days}`},
+      {text: `${planDuration(p, isEn ? "en" : "ru")} — ${p.stars} ⭐`, callback_data:`sub:stars:${p.days}`+(author?":"+author:"")},
     ]);
     await this.buttons(cid, title, kb([
       ...rows,
@@ -104,8 +116,11 @@ export class Bot {
    const target=profile?.[2].replaceAll("-",".");
    if(profile?.[1]==="view"&&target)return this.username(m,target);
    if(profile?.[1]==="track"&&target)return this.track(m,target);
-   if((await this.db.subscription(uid))?.active || (cid===uid&&(await this.sitePlan(uid))?.product==="premium"))return this.subscribe(m);
-   return this.subscriptionPlans(uid,cid);
+   if((await this.db.subscription(uid))?.active || (cid===uid&&(await this.sitePlan(uid))?.product==="premium")){
+     if(target&&cid===uid)return this.offerAuthorAlerts(uid,target);
+     return this.subscribe(m);
+   }
+   return this.subscriptionPlans(uid,cid,cid===uid?target:undefined);
  }
  if(payload==="web_adfree"||payload==="adfree"){await this.webLink(m);return}if(payload==="ads"){await this.adsRequest(m);return}const don=parseDonatePayload(payload);if(don){if(don.method==="crypto")await this.cryptoDonate(cid,uid,don.donation);else await this.starsDonate(cid,uid,don.donation);return}const buy=parseBuyPayload(payload);if(buy){await this.starsInvoice(cid,uid,buy.plan);return}if(!await this.db.hasLang(uid)){let lang=(m.from!.language_code||"ru").slice(0,2);if(!languages.includes(lang as any))lang="en";await this.db.setLang(uid,lang);await this.tg.sendMessage(cid,"🌍 Выберите язык / Select language / Sprache wählen:",this.languageKb());return}const [lang,sub,u]=await Promise.all([this.lang(uid),this.db.subscription(uid),this.db.usage(uid)]);const plan=uid===cid?await this.sitePlan(uid):null;
  const status=plan?(plan.product==="history"?"Mini":plan.product==="day"?(lang==="en"?"Day pass":"Сутки"):"Premium")+" · /status":sub?.active?text("subscription_active",lang,{days:Number(sub.days_left)}):text("free_limit",lang,{daily:Math.max(0,LIMITS.freeDaily-u.daily),monthly:Math.max(0,LIMITS.freeMonthly-u.monthly)});await this.buttons(cid,text("welcome",lang,{status}),kb([[{text:text("subscribe",lang),callback_data:"sub:choose"}]]));this.db.logEvent(uid,"start").catch(()=>{})}
@@ -227,6 +242,18 @@ const id=await this.db.createTicket(m.from!.id,m.from!.username||String(m.from!.
  private async callback(cb:CallbackQuery){if(!cb.data||!cb.message)return;const d=cb.data,uid=cb.from.id,cid=cb.message.chat.id;if(!d.startsWith("sub:check:")&&!d.startsWith("don:check:")&&!d.startsWith("set_lang:"))await this.tg.answerCallbackQuery(cb.id).catch(()=>{});if(d.startsWith("set_lang:")){const lang=d.split(":")[1];await this.db.setLang(uid,languages.includes(lang as any)?lang:"en");await this.tg.answerCallbackQuery(cb.id,{text:text("language_set",lang)}).catch(()=>{});await this.tg.deleteMessage(cid,cb.message.message_id).catch(()=>{});const fake:{message_id:number;chat:{id:number};from:any}={message_id:0,chat:{id:cid},from:cb.from};await this.start(fake);return}  if(d==="sub:choose"){
     return this.subscriptionPlans(uid,cid);
   }
+  const alertAuthor=d.match(/^alerts:([a-z0-9._]{2,30})$/i)?.[1];
+  if(alertAuthor&&uid===cid){
+    const m:TgMessage={message_id:cb.message.message_id,chat:{id:cid},from:cb.from,text:"/track @"+alertAuthor};
+    if(await this.db.hasSubscription(uid))return this.track(m,alertAuthor);
+    if(this.env.STORE_ENABLED==="1" && await watchBot(this.env,{update_id:0,message:m},this.tg))return;
+    if((await this.sitePlan(uid))?.product==="premium"){
+      const en=await this.lang(uid)==="en";
+      await this.tg.sendMessage(uid,en?`Connect Telegram in My purchases, then send /track @${alertAuthor}`:`Свяжите Telegram в разделе «Мои покупки» и отправьте /track @${alertAuthor}`);
+      return;
+    }
+    return this.subscriptionPlans(uid,cid,alertAuthor);
+  }
   if(d==="sub:kassa" || d.startsWith("sub:kassa:")){
     const lang = await this.lang(uid);
     const isEn = lang === "en";
@@ -240,7 +267,8 @@ const id=await this.db.createTicket(m.from!.id,m.from!.username||String(m.from!.
   }
   if(d==="sub:stars" || d.startsWith("sub:stars:")){
     const plan = planByDays(Number(d.split(":")[2])) || planByDays(LIMITS.subscriptionDays)!;
-    return this.starsInvoice(cid,uid,plan);
+    const author=d.match(/^sub:stars:\d+:([a-z0-9._]{2,30})$/i)?.[1];
+    return this.starsInvoice(cid,uid,plan,author);
   }
   if(d==="sub:crypto" || d.startsWith("sub:crypto:")){
     const plan = planByDays(Number(d.split(":")[2])) || planByDays(LIMITS.subscriptionDays)!;
@@ -253,13 +281,13 @@ const id=await this.db.createTicket(m.from!.id,m.from!.username||String(m.from!.
     const id = Number(d.split(":")[2]);
     return this.cryptoCheck(cb, id);
   }if(d.startsWith("sup:"))return this.supportCallback(cb);if(d.startsWith("ticket:"))return this.ticketCallback(cb);if(d.startsWith("adm:"))return this.adminCallback(cb);if(d.startsWith("c2:")||d.startsWith("cs:"))return this.commentsPageV2(cb);if(d.startsWith("cmt:"))return this.commentsPage(cb);if(/^(text|img):[\w.]+:\d+$/.test(d))return this.choice(cb)}
- private async starsInvoice(cid:number,uid:number,plan:Plan){
+ private async starsInvoice(cid:number,uid:number,plan:Plan,author?:string){
    const lang=await this.lang(uid);
    if((await this.sitePlan(uid))?.product==="premium"){
      await this.tg.sendMessage(cid,lang==="en"?"Premium is already active. /status":"Premium уже активен. /status");
      return;
    }
-   await this.tg.sendInvoice(cid,`${text("subscription",lang)} Threads Bot (${plan.days} ${text("days",lang)})`,`${plan.days} ${text("days",lang)}`,`sub_${uid}_${plan.days}`,plan.stars);
+   await this.tg.sendInvoice(cid,`${text("subscription",lang)} Threads Bot (${plan.days} ${text("days",lang)})`,`${plan.days} ${text("days",lang)}`+(author?(lang==="en"?" · Enable alerts after payment for @":" · После оплаты включите уведомления для @")+author:""),`sub_${uid}_${plan.days}`+(author?":"+author:""),plan.stars);
  }
  private async cryptoCheck(cb:CallbackQuery,id:number){
    const lang=await this.lang(cb.from.id);
@@ -575,7 +603,7 @@ const LEGACY_STARS: Record<number, number> = { 7: 49, 30: 149 };
 
 /** Срок (дней) оплаченного Stars-счёта: из payload sub_<uid>_<days>, сумма должна покрывать цену. */
 export function starsPlanFor(payload: string, amount: number): { days: number } | undefined {
-  const m = /^sub_\d+_(\d+)$/.exec(payload || "");
+  const m = /^sub_\d+_(\d+)(?::[a-z0-9._]{2,30})?$/i.exec(payload || "");
   const days = m ? Number(m[1]) : 0;
   const plan = planByDays(days);
   if (plan && amount >= plan.stars) return { days: plan.days };

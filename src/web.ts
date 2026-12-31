@@ -2746,7 +2746,7 @@ export function renderProfilePage(
 
       ${env.STORE_ENABLED==="1"?storePanel(cleanUser,lang,env.STORE_LIMITS==="1"):""}
       <div class="profile-actions">
-        <a href="https://t.me/${esc(tgUser)}?start=subscribe" target="_blank" rel="noopener" class="btn-sharp btn-sharp-tg">
+        <a href="https://t.me/${esc(tgUser)}?start=sub_${esc(cleanUser.replaceAll(".","-"))}" target="_blank" rel="noopener" class="btn-sharp btn-sharp-tg">
           ${t.sub_tg}
         </a>
         <button class="btn-sharp" id="favToggleBtn" onclick="toggleFavorite('${esc(cleanUser)}')">
