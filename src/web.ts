@@ -2776,6 +2776,7 @@ export function renderProfilePage(
 
     <div id="loadMoreSection" style="text-align: center; margin: 20px 0;${posts.length > 0 ? "" : " display:none;"}">
       <div id="readingBalance" aria-live="polite" style="margin-bottom:10px;font-size:14px">${env.STORE_ENABLED==="1"&&env.STORE_LIMITS==="1"?(lang==="en"?"30 free posts per profile · 15 extra across profiles every 72h":"30 бесплатных постов на профиль · ещё 15 на все профили каждые 72 ч"):""}</div>
+      <div id="moreTimer"></div>
       <button id="loadMoreBtn" class="btn-sharp" style="width: 100%; max-width: 260px; justify-content: center;" onclick="loadMorePosts()">
         ${t.load_more}
       </button>
@@ -3068,6 +3069,33 @@ export function renderProfilePage(
       }
       tick();
     }
+    function budgetTimer(host,data,retry) {
+      var en=currentLang==='en', end=Number(data.resetAt);
+      var local=new Date(end).toLocaleString(en?'en-US':'ru-RU',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});
+      var label=data.reason==='comments'?(en?'More comment threads':'Новые ветки комментариев'):
+        data.reason==='more'?(en?'More posts':'Дополнительные публикации'):(en?'New free loads':'Новые бесплатные загрузки');
+      var clock=document.createElement('strong');
+      clock.style.fontVariantNumeric='tabular-nums';
+      clock.setAttribute('role','timer');
+      host.replaceChildren(document.createTextNode(label+(en?' in ':' через ')),clock,document.createElement('br'),
+        document.createTextNode(local+(en?' · your local time':' · по вашему времени')));
+      function tick(){
+        if(!host.contains(clock)||!host.isConnected)return;
+        var left=Math.ceil((end-Date.now())/1000);
+        if(!(left>0)){
+          var btn=document.createElement('button');
+          btn.className='btn-sharp btn-sharp-primary';
+          btn.textContent=en?'Try again':'Попробовать снова';
+          btn.onclick=function(){host.replaceChildren();retry()};
+          host.replaceChildren(btn);
+          return;
+        }
+        clock.textContent=[Math.floor(left/3600),Math.floor(left/60)%60,left%60].map(function(v){return String(v).padStart(2,'0')}).join(':');
+        setTimeout(tick,1000);
+      }
+      tick();
+    }
+
     function loadCommentsForPost(username, idx, refresh) {
       var box = document.getElementById('comments-' + idx);
       if (!box) return;
@@ -3092,7 +3120,15 @@ export function renderProfilePage(
       (window.shopInit ? window.shopInit().then(requestComments) : requestComments())
         .then(function(res) { return res.json().catch(function() { return { ok: false }; }); })
         .then(function(data) {
-          if(data&&data.status==='web_budget'){box.textContent=currentLang==='en'?'The free daily limit for new loads has been reached. Try again after midnight Moscow time.':'Лимит бесплатных загрузок на сегодня исчерпан. Попробуйте после полуночи по Москве.';return}
+          if(data&&data.status==='web_budget'){
+            var note=document.createElement('div');
+            if(refresh&&box._allComments&&box._allComments.length){
+              var old=box.querySelector('.comment-timer');
+              if(old)old.remove();
+              note.className='comment-timer';box.appendChild(note);
+            }else box.replaceChildren(note);
+            budgetTimer(note,data,function(){loadCommentsForPost(username,idx,false)});return
+          }
           if(data && data.offer && window.shopOpen){box.style.display='none';shopOpen('comments',data.retryAt);return}
           if (data && Number(data.retryAfter) > 0) box._refreshUntil = Date.now() + Number(data.retryAfter) * 1000;
           if (data && data.repliesUnavailable && !data.comments?.length) {
@@ -3372,7 +3408,8 @@ export function renderProfilePage(
       else feed.innerHTML = html;
     }
 
-    if (!isLoaded || isStale) {
+    if (!isLoaded || isStale) requestProfile(false);
+    function requestProfile(manual) {
       var stepIdx = 0;
       var stepsRu = [
         'Запрашиваем профиль, посты и медиа с серверов Threads',
@@ -3395,10 +3432,31 @@ export function renderProfilePage(
         }
       }, 1800);
 
-      fetch('/api/profile/' + encodeURIComponent(currentUsername))
+      fetch('/api/profile/' + encodeURIComponent(currentUsername) + (manual?'?manual=1':''))
         .then(function(res) { return res.json(); })
         .then(function(res) {
           clearInterval(stepInterval);
+          if(!isStale && (res.status==='web_manual'||res.status==='web_budget')){
+            var card=document.getElementById('loadingBox');
+            var heading=document.getElementById('loadingStatusTitle');
+            var message=document.getElementById('loadingStatusText');
+            var actions=document.getElementById('loadingStatusAction');
+            card.className='status-card';
+            actions.style.display='none';
+            heading.textContent='@'+currentUsername;
+            if(res.status==='web_budget'){budgetTimer(message,res,retryFetchProfile);return}
+            var load=document.createElement('button');
+            load.className='btn-sharp btn-sharp-primary';
+            load.textContent=currentLang==='en'?'Load posts':'Загрузить публикации';
+            load.onclick=function(){
+              load.disabled=true;
+              card.className='status-card status-card-loading';
+              message.textContent=currentLang==='en'?'Loading posts':'Загрузка публикаций';
+              requestProfile(true);
+            };
+            message.replaceChildren(load);
+            return;
+          }
           if (isStale && !(res.ok && ((res.posts && res.posts.length) || res.profile))) return;
           if (res.ok && (res.posts || res.profile)) {
             var box = document.getElementById('loadingBox');
@@ -3463,7 +3521,7 @@ export function renderProfilePage(
                 : '${t.profile_error}';
             }
             if (txt) {
-              txt.innerText = res.status==='web_budget'?(currentLang==='en'?'The free daily limit for new loads has been reached. Try again after midnight Moscow time.':'Лимит бесплатных загрузок на сегодня исчерпан. Попробуйте после полуночи по Москве.'):res.status === 'access_restricted'
+              txt.innerText = res.status === 'access_restricted'
                 ? (currentLang === 'en' ? 'Only public posts are available.' : 'Можно читать только публичные посты.')
                 : res.status === 'user_not_found'
                 ? (currentLang === 'en' ? 'Check the username or try another profile.' : 'Проверьте имя пользователя или откройте другой профиль.')
@@ -3570,7 +3628,14 @@ export function renderProfilePage(
         .then(function(r) { return r.json(); })
         .then(function(data) {
           moreBusy = false;
-          if(data&&data.status==='web_budget'){setMoreButton('idle');showToast(currentLang==='en'?'The free daily limit for new loads has been reached. Try again after midnight Moscow time.':'Лимит бесплатных загрузок на сегодня исчерпан. Попробуйте после полуночи по Москве.');return}
+          if(data&&data.status==='web_budget'){
+            var more=document.getElementById('loadMoreBtn');
+            more.hidden=true;more.style.display='none';
+            budgetTimer(document.getElementById('moreTimer'),data,function(){
+              more.hidden=false;more.style.display='';setMoreButton('idle');loadMorePosts();
+            });
+            return
+          }
           if(data && data.reading)showReading(data.reading);
           else if(data && data.ok && loadedPostCount>=30){
             var balanceBox=document.getElementById('readingBalance');

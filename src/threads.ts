@@ -1,4 +1,4 @@
-import {BudgetReached,reserveBrowser,settleBrowser} from "./browserBudget";
+import {browserMode,BudgetReached,reserveBrowser,settleBrowser} from "./browserBudget";
 import { isProfileContent } from "./profileContent";
 import { CommentDeadlineError, beforeCommentDeadline, commentDeadlineMs } from "./commentDeadline";
 import { waitForCommentTarget } from "./commentWait";
@@ -66,7 +66,7 @@ export function privateProfileNotice(body: string, hasPost: boolean): boolean {
   return !hasPost && /(?:^|\s)(?:this (?:profile|account) is private|это закрытый (?:профиль|аккаунт)|этот (?:профиль|аккаунт) закрыт)[.!]?(?=\s|$)/i.test(body);
 }
 
-export type ThreadsStatus = "web_budget" | "ok" | "user_not_found" | "session_expired" | "no_posts" | "post_not_found" | "access_restricted" | "all_dead" | "browser_busy" | "service_error";
+export type ThreadsStatus = "web_manual" | "web_budget" | "ok" | "user_not_found" | "session_expired" | "no_posts" | "post_not_found" | "access_restricted" | "all_dead" | "browser_busy" | "service_error";
 type Account = { name: string; cookies: string; hourly_requests: number; hourly_reset: string };
 export type BrowserPurpose = "profile" | "more" | "bot_posts" | "comments" | "bot_comments" | "diagnostics" | "account_check" | "keepalive" | "tracking";
 type CommentPhase = {accountAttempt:number; gotoMs?:number; selectorMs?:number; initialWaitMs?:number; collectMs?:number; retryWaitMs?:number; recollectMs?:number; added?:number; accountAdded?:number; retryReason?:"logout"|"empty_page"|"incomplete"|"timeout"|"other"; willRetry?:boolean};
@@ -1804,7 +1804,7 @@ export async function fetchProfileWithPosts(
   env: Env,
   username: string,
   amount = 20,
-  opts: { freeWeb?:boolean; paginationBase?: Post[]; browserOnly?: boolean; browserPurpose?: BrowserPurpose; webFirstScreen?: boolean; onHttpFirst?: (observation:HttpFirstObservation)=>void } = {}
+  opts: { manual?:boolean; freeWeb?:boolean; paginationBase?: Post[]; browserOnly?: boolean; browserPurpose?: BrowserPurpose; webFirstScreen?: boolean; onHttpFirst?: (observation:HttpFirstObservation)=>void } = {}
 ): Promise<{ data: ProfileData | null; status: ThreadsStatus; account?: string; error?: string }> {
   const tried: string[] = [];
   const state = await newVerdictState(env);
@@ -1815,8 +1815,16 @@ export async function fetchProfileWithPosts(
   const httpFirst = opts.browserOnly ? { data: null } as { data: null; pub?: PublicProfileResult } : await tryHttpFirst(env, username, amount, opts.webFirstScreen && amount === 20 ? webHttpFirstMinimum(env.WEB_HTTP_FIRST_MIN_POSTS) : HTTP_FIRST_MIN_POSTS, opts.onHttpFirst);
   if (httpFirst.data) return { data: httpFirst.data, status: "ok", account: "public-http" };
   if (httpFirst.pub) state.httpCheck = httpFirst.pub;
+  const mode=await browserMode(env,!!opts.freeWeb);
+  if(mode==="blocked")return {data:null,status:"web_budget"};
+  if(mode==="economy"){
+    if(opts.webFirstScreen&&!opts.manual)return {data:null,status:"web_manual"};
+    if((opts.paginationBase?.length||0)>=10)return {data:null,status:"web_budget"};
+    amount=Math.min(amount,10);
+  }
 
   while (true) {
+    if(mode==="economy"&&tried.length)return {data:null,status:"service_error"};
     const account = await chooseAccount(env, tried);
     if (!account) {
       // Аккаунты закончились. Финальная консультация с независимым HTTP-источником.

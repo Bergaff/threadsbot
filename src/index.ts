@@ -1,3 +1,4 @@
+import {browserMode,budgetResponse,moscowDay} from "./browserBudget";
 import {markStoreAuthorRestricted, clearStoreAuthorRestriction} from "./storeRestrictions";
 import {starUpdate} from "./storeStars";
 import {account, storeApi, rights, limitedComments, offers, json as storeJson} from "./store";
@@ -30,7 +31,7 @@ import { canonicalHostRedirect } from "./canonicalHost";
 import { rtbEnabled } from "./rtb";
 import { getMaintenance, isMaintenanceGated, maintenanceApiResponse, renderMaintenancePage, syncMaintenance } from "./maintenance";
 import { detectBotType, mergePostLists } from "./profile";
-import { classifyTraffic, trackJsBeacon, trackRequest, trackScrape, trackUsage, trackUsageVisit, type PageKind, type TrafficClass } from "./analytics";
+import { visitorId, classifyTraffic, trackJsBeacon, trackRequest, trackScrape, trackUsage, trackUsageVisit, type PageKind, type TrafficClass } from "./analytics";
 import {
   detectLanguage,
   esc,
@@ -202,8 +203,6 @@ async function staleProfile(db: Database, username: string): Promise<ProfileData
   }
 }
 
-const budgetResponse=()=>Response.json({ok:false,status:"web_budget"},{
-  status:429,headers:{"cache-control":"private, no-store","retry-after":String(Math.ceil((86400000-(Date.now()+10800000)%86400000)/1000))}});
 const cacheOnlyMiss=()=>Response.json({ok:false,status:"cache_miss"},{status:503,headers:{"cache-control":"no-store","retry-after":"900"}});
 
 async function freeWebRequest(request:Request,env:Env,privileged:boolean,author:string,comments=false) {
@@ -1088,6 +1087,9 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         }
 
         const freeWeb=await freeWebRequest(request,env,isAdmin||morePremium,username);
+        const moreMode=await browserMode(env,freeWeb);
+        if(moreMode==="blocked")return budgetResponse();
+        if(moreMode==="economy"&&Math.max(have,basePosts.length)>=10)return budgetResponse("more");
         const target = profileFetchTarget(have, basePosts.length, limitedProfiles.has(request), MORE_POSTS_STEP, MORE_POSTS_MAX, limitedProfiles.get(request));
         const flightKey = `${username}#more${target}:${freeWeb}`;
         if (inFlightProfileFetches.has(flightKey)) markJoined(request, env.EXPERIMENT_REQUEST_METRICS === "1");
@@ -1115,11 +1117,11 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
             return Response.json({ ok: false, retry: true, error: "Сейчас не удалось догрузить посты. Попробуйте ещё раз через минуту." }, { status: 503, headers: noStore });
           }
           const freshPosts = (fresh.data.posts || []).filter((p: any) => !p.author || String(p.author).toLowerCase().replace(/^@/,"") === username);
-          const merged = mergePostLists(basePosts, freshPosts).slice(0,MORE_POSTS_MAX);
+          const merged = mergePostLists(basePosts, freshPosts).slice(0,moreMode==="economy"?10:MORE_POSTS_MAX);
           const added = merged.length - basePosts.length;
           const visibleCount = Math.min(limitedProfiles.get(request)??MORE_POSTS_MAX,merged.length);
           const shownNew = Math.max(0, visibleCount - have);
-          const reachedEnd = fresh.data.endReached === true;
+          const reachedEnd = fresh.data.endReached === true && moreMode!=="economy";
           const toCache: any = {
             ...(cachedOk || {}),
             ...fresh.data,
@@ -1240,7 +1242,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       }
 
       const freeWeb=await freeWebRequest(request,env,isAdmin||isPremium,username);
-      const profileKey=username+(freeWeb?"#free":"");
+      const manual=freeWeb&&url.searchParams.get("manual")==="1";
+      const profileKey=username+(freeWeb?(manual?"#manual":"#free"):"");
       const lockScope = `scrape:${username}`;
       let releaseLock = false;
       try {
@@ -1271,7 +1274,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           }
           await logSystem(env, "info", "api", `[API_FETCH] Запуск скрапера для @${username} (аккаунтов доступно: ${counts.alive})`);
           fetchPromise = inFlightProfileFetches.run(profileKey, () =>
-            fetchProfileWithPosts(env, username, 20, { webFirstScreen: true, freeWeb,
+            fetchProfileWithPosts(env, username, 20, { webFirstScreen: true, freeWeb, manual,
               ...(env.EXPERIMENT_REQUEST_METRICS === "1" ? {onHttpFirst: observation => markHttpFirst(request, observation)} : {}) }));
         } else {
           markJoined(request, env.EXPERIMENT_REQUEST_METRICS === "1");
@@ -1304,6 +1307,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           return res;
         }
 
+        if(fetched.status==="web_manual")return Response.json({ok:false,status:"web_manual"},{headers:{"cache-control":"private, no-store"}});
         if(fetched.status==="web_budget")return budgetResponse();
         if (fetched.status === "access_restricted") {
           if(economy)await rememberPrivate(db,username);
@@ -1482,11 +1486,22 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           access: isAuthAdmin ? "admin" : isPremium || (env.WEB_BROWSER_ECONOMY==="1"&&!freeWeb) ? "premium" : "public",
           language: request.headers.get("accept-language") || "" });
         const flights = postCode && env.COMMENTS_SINGLEFLIGHT === "1" ? commentsFlightsFor(env) : null;
+        const commentMode=await browserMode(env,freeWeb);
+        if(commentMode==="blocked")return budgetResponse();
+        const day=moscowDay(Date.now());
+        const quota=commentMode==="economy" ? "eco:"+day+":"+await visitorId(request,env,day) : "";
+        if(quota && !await db.tryLock(quota,"web_eco_comments",86400000))return budgetResponse("comments");
         const joinedFlight = !!flights?.has(flightKey);
         if (joinedFlight) markJoined(request, env.EXPERIMENT_REQUEST_METRICS === "1");
-        const fetched = postCode
+        const collect=async()=>postCode
           ? flights ? await flights.run(flightKey, loadByCode) : await loadByCode()
           : freeWeb ? await fetchComments(env, username, postIndex, 30, "comments",true) : await fetchComments(env, username, postIndex, 30);
+        let fetched;
+        try {
+          fetched=await collect();
+        } finally {
+          if(quota && !fetched?.data?.length)await db.clearState(quota,"web_eco_comments").catch(()=>{});
+        }
         if(fetched.status==="web_budget")return budgetResponse();
         // Счётчик самого поста со страницы поста точнее числа из ленты (pr101: у цитат было «0 из ~71»)
         const realExpected = typeof (fetched as { expected?: number }).expected === "number" ? (fetched as { expected?: number }).expected as number : expectedReplies;

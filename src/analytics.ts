@@ -94,10 +94,10 @@ async function sha256Hex(value: string): Promise<string> {
 }
 
 /** Суточный обезличенный идентификатор посетителя: сам IP в базу не попадает. */
-export async function visitorId(request: Request, env: Env): Promise<string> {
+export async function visitorId(request: Request, env: Env, dateKey?:string): Promise<string> {
   const ip = request.headers.get("cf-connecting-ip") || request.headers.get("x-forwarded-for") || "0";
   const ua = request.headers.get("user-agent") || "";
-  const day = new Date().toISOString().slice(0, 10);
+  const day = dateKey ?? new Date().toISOString().slice(0, 10);
   const salt = env.WEBHOOK_SECRET || env.TELEGRAM_TOKEN || "threadsviewer";
   return (await sha256Hex(`${ip}|${ua}|${day}|${salt}`)).slice(0, 16);
 }

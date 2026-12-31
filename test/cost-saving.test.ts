@@ -140,3 +140,17 @@ it("accepts a single verified author post on the web without a browser",async()=
   expect(res.data?.partial).toBeUndefined();
   expect(res.data?.endReached).toBeUndefined();
 });
+
+it("offers manual loading after 40 minutes, while HTTP posts survive the hard cap",async()=>{
+  let used=40;
+  const e=env({FREE_WEB_BROWSER_MINUTES:"90",FREE_WEB_ECONOMY_MINUTES:"40",WEB_HTTP_FIRST_MIN_POSTS:"1"});
+  const prepare=e.DB.prepare;
+  e.DB.prepare=(q:string)=>q.includes("web_browser_ms")?{bind:()=>({first:async()=>({value:String(used*60000)})})}:prepare();
+  const load=()=>fetchProfileWithPosts(e,"zuck",20,{webFirstScreen:true,freeWeb:true});
+  vi.stubGlobal("fetch",vi.fn(async()=>new Response(profileHtml("zuck",0))));
+  expect((await load()).status).toBe("web_manual");
+  used=90;
+  expect((await load()).status).toBe("web_budget");
+  vi.stubGlobal("fetch",vi.fn(async()=>new Response(profileHtml("zuck",1))));
+  expect((await load()).data?.source).toBe("http");
+});

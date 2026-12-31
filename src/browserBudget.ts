@@ -28,10 +28,40 @@ export async function settleBrowser(env:Env,r:Reservation|undefined,ms:number){
     WHERE scope=? AND state_key='web_browser_ms'`).bind(Math.max(0,ms)-r.held,r.scope)
     .run().catch(()=>console.warn("[BROWSER] reservation retained"));
 }
+export function nextReset(now=Date.now()){
+  return Date.parse(moscowDay(now)+"T00:00:00+03:00")+86400000;
+}
+
+export function budgetResponse(reason="daily",now=Date.now()){
+  const resetAt=nextReset(now);
+  return Response.json({ok:false,status:"web_budget",reason,resetAt},{
+    status:429,headers:{"cache-control":"private, no-store","retry-after":String(Math.ceil((resetAt-now)/1000))}
+  });
+}
+
+async function usedMs(env:Env,now:number){
+  const row=await env.DB.prepare("SELECT value FROM bot_state WHERE scope=? AND state_key='web_browser_ms'")
+    .bind("web-browser:"+moscowDay(now)).first<{value:string}>();
+  return Number(row?.value||0);
+}
+
+function mode(env:Env,used:number){
+  const cap=budgetMs(env), soft=Number(env.FREE_WEB_ECONOMY_MINUTES)*60000;
+  if(cap && used+10000>cap)return "blocked";
+  return cap && soft>0 && soft<cap && used>=soft ? "economy" : "normal";
+}
+
+// Called only after cache / public HTTP misses. The atomic reservation still
+// enforces the ceiling when concurrent requests see the same snapshot.
+export async function browserMode(env:Env,free:boolean,now=Date.now()){
+  if(!free||!budgetMs(env))return "normal";
+  return mode(env,await usedMs(env,now));
+}
+
 export async function budgetReport(env:Env){
   const limit=budgetMs(env);
   if(!limit)return "";
-  const row=await env.DB.prepare("SELECT value FROM bot_state WHERE scope=? AND state_key='web_browser_ms'")
-    .bind("web-browser:"+moscowDay(Date.now())).first<{value:string}>();
-  return "Бесплатный сайт с 00:00 МСК — "+(Number(row?.value||0)/60000).toFixed(1)+" / "+limit/60000+" мин";
+  const used=await usedMs(env,Date.now());
+  const label={normal:"обычный режим",economy:"экономный режим",blocked:"новые запуски приостановлены"};
+  return "Бесплатный сайт с 00:00 МСК — "+(used/60000).toFixed(1)+" / "+limit/60000+" мин · "+label[mode(env,used)];
 }

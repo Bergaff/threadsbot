@@ -55,7 +55,7 @@ STATS_EXCLUDE_IDS = "369330135,657708753"
 BASE_URL = "https://www.threads.com"
 SITE_URL = "https://threadsviewer.online"
 SITE_DOMAIN = "threadsviewer.online"
-VERSION = "pr157-browser-budget"
+VERSION = "pr158-browser-economy"
 BOT_USERNAME = "threadsreaderbot"
 # Касса RollyPay (оплата картой/СБП). UUID кассы не секрет.
 # Секреты задаются командами: npx wrangler secret put ROLLYPAY_API_KEY / ROLLYPAY_SIGNING_SECRET
@@ -69,7 +69,9 @@ KEEPALIVE_HOURS = "24"
 HTTP_FIRST = "1"
 WEB_BROWSER_ECONOMY = "1"
 # Общий бюджет бесплатного сайта за день МСК, 0 отключает ограничение.
-FREE_WEB_BROWSER_MINUTES = "40"
+FREE_WEB_BROWSER_MINUTES = "90"
+# После порога запускаем браузер по нажатию.
+FREE_WEB_ECONOMY_MINUTES = "40"
 WEB_HTTP_FIRST_MIN_POSTS = "1"
 WEB_PROFILE_CACHE_MINUTES = "90"
 COMMENTS_CACHE_V2 = "1"

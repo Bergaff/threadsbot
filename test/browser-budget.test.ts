@@ -22,3 +22,23 @@ it("reserves atomically, accounts for cancellations, bypasses paid work and rese
   expect(sql.prepare("SELECT value FROM bot_state ORDER BY scope").all().map((row:{value?:unknown})=>Number(row.value))).toEqual([65000,10000]);
   sql.close();
 });
+
+import {browserMode, budgetResponse, nextReset} from "../src/browserBudget";
+it("changes mode at 40 and stops new reservations near 90, preserving paid access",async()=>{
+  let minutes=39;
+  const env={FREE_WEB_BROWSER_MINUTES:"90",FREE_WEB_ECONOMY_MINUTES:"40",
+    DB:{prepare:()=>({bind:()=>({first:async()=>({value:String(minutes*60000)})})})}} as unknown as Env;
+  expect(await browserMode(env,true)).toBe("normal");
+  minutes=40;
+  expect(await browserMode(env,true)).toBe("economy");
+  minutes=90;
+  expect(await browserMode(env,true)).toBe("blocked");
+  expect(await browserMode(env,false)).toBe("normal");
+});
+it("sends a single absolute reset instant across the year boundary",async()=>{
+  const now=Date.parse("2026-12-31T20:59:58.500Z");
+  const res=budgetResponse("daily",now);
+  expect(res.headers.get("retry-after")).toBe("2");
+  expect(await res.json()).toMatchObject({resetAt:Date.parse("2027-01-01T00:00:00+03:00")});
+  expect(nextReset(now+1500)).toBe(nextReset(now)+86400000);
+});

@@ -1,6 +1,7 @@
 import {planById} from "./plans";
 export interface Env {
   FREE_WEB_BROWSER_MINUTES?:string;
+  FREE_WEB_ECONOMY_MINUTES?:string;
   WEB_BROWSER_ECONOMY?:string;
   STORE_ENABLED?:string;
   STORE_STARS?:string;

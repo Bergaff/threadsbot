@@ -48,6 +48,7 @@ function makeEnv(scrapeRows: Array<{ k: string; ts: string }> = [], alive = 2) {
           return { meta: { changes: 0 } };
         },
         first: async () => {
+          if (sql.includes("web_browser_ms")) return {value:state.get("eco-ms")||"0"};
           if (/SELECT 1 AS x/.test(sql)) return { x: 1 };
           if (/FROM cache/i.test(sql) && args[1] === "comments_v2") return v2Cache.get(args[0]) || null;
           if (/FROM bot_state/.test(sql)) { const v = state.get(`${args[0]}|${args[1]}`); return v == null ? null : { value: v }; }
@@ -428,5 +429,16 @@ describe("экономия Browser Run для сайта",()=>{
     expect(res.status).toBe(429);
     expect(threadsMock.fetchCommentsByCode).toHaveBeenCalledWith(env,"test","CODE123",30,0,"comments",true,true);
     expect(cacheSets).toHaveLength(0);
+  });
+  it("allows one new thread per visitor and cached rereads in economy mode",async()=>{
+    const {env,state}=makeEnv();
+    Object.assign(env,{WEB_BROWSER_ECONOMY:"1",FREE_WEB_BROWSER_MINUTES:"90",FREE_WEB_ECONOMY_MINUTES:"40",COMMENTS_CACHE_V2:"1"});
+    state.set("eco-ms","2400000");
+    threadsMock.fetchCommentsByCode.mockResolvedValueOnce({data:[{author:"a",text:"hello"}],status:"ok",expected:1,expectedConfirmed:true});
+    const path="comments/test/0?code=THREAD123";
+    expect((await get(env,path)).status).toBe(200);
+    expect((await get(env,path)).status).toBe(200);
+    expect(await (await get(env,"comments/test/1?code=THREAD456")).json()).toMatchObject({status:"web_budget",reason:"comments"});
+    expect(threadsMock.fetchCommentsByCode).toHaveBeenCalledTimes(1);
   });
 });
