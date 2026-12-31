@@ -1,3 +1,4 @@
+import {activeTrial,audience,hasTrials,trialPause} from "./storeTrial";
 import {cleanStoreSessionRate} from "./storeRateLimit";
 import {markStoreAuthorRestricted} from "./storeRestrictions";
 import type { Env } from "./config";
@@ -129,18 +130,24 @@ export async function watchBot(env: Env, u: TelegramUpdate, tg: Telegram) {
       .bind(uid, author)
       .run();
     if (c) await tg.answerCallbackQuery(c.id).catch(() => {});
-    if (result.meta.changes)
+    const trialChanged=a!=="remove" && await trialPause(env.DB,uid,author,a!=="resume");
+    if (trialChanged || result.meta.changes)
       await tg.sendMessage(
         uid,
         tr("Настройки обновлены для @", "Settings updated for @") + author,
       );
-    return !!action || !!result.meta.changes;
+    return !!action || trialChanged || !!result.meta.changes;
   }
   const rows = await env.DB.prepare(
     "SELECT author,paused,expires_at FROM store_subs JOIN store_active ON entitlement=store_active.id JOIN commerce_watch_links l ON l.owner_id=owner WHERE l.telegram_user_id=?",
   )
     .bind(uid)
     .all<{ author: string; paused: number; expires_at: string }>();
+  if(await hasTrials(env.DB)){
+    const trial=await env.DB.prepare("SELECT author,paused,expires_at FROM ("+activeTrial+") WHERE uid=?")
+      .bind(uid).first<{author:string;paused:number;expires_at:string}>();
+    if(trial)rows.results.push(trial);
+  }
   for (const s of rows.results)
     await tg.sendMessage(
       uid,
@@ -211,10 +218,12 @@ export async function runStore(
     await activate(db, o.id, posts);
   }
   if (env.STORE_PAUSE === "1") return;
+  const trials=await hasTrials(db);
+  const following=trials?audience:"store_following";
   const lease = crypto.randomUUID();
   const due = await s(
     `UPDATE store_feeds SET lease=?,due=? WHERE author IN
- (SELECT f.author FROM store_feeds f WHERE due<=? AND EXISTS(SELECT 1 FROM store_following v WHERE v.author=f.author) ORDER BY due LIMIT 12)
+ (SELECT f.author FROM store_feeds f WHERE due<=? AND EXISTS(SELECT 1 FROM ${following} v WHERE v.author=f.author) ORDER BY due LIMIT 12)
  RETURNING author,seen`,
     lease,
     now + 600000,
@@ -234,7 +243,7 @@ export async function runStore(
     // The first two items may be pinned; they do not prove continuity of the timeline.
     const anchors = new Set(seenIds.length > 2 ? seenIds.slice(2) : seenIds);
     let gap = anchors.size > 0 && !posts.some((p) => anchors.has(p.postId));
-    if (gap && !backfillAttempted) {
+    if (gap && !backfillAttempted && (!trials || await s("SELECT 1 FROM store_following WHERE author=?",f.author).first())) {
       backfillAttempted = true;
       const older = await fetchOlder(f.author).catch(()=>null);
       if (older?.status === "access_restricted" || older?.status === "user_not_found") {
@@ -260,7 +269,7 @@ export async function runStore(
       .map((p) =>
         s(
           `INSERT OR IGNORE INTO store_messages(owner,author,code,body,due,created)
- SELECT owner,author,?,?,?,? FROM store_following WHERE author=? AND since<? AND EXISTS(SELECT 1 FROM store_feeds WHERE author=? AND lease=?)`,
+ SELECT owner,author,?,?,?,? FROM ${following} WHERE author=? AND since<? AND EXISTS(SELECT 1 FROM store_feeds WHERE author=? AND lease=?)`,
           p.postId,
           p.text.slice(0, 480),
           now,
@@ -276,7 +285,7 @@ export async function runStore(
     // than silently treating the newer window as complete history.
     if (gap) jobs.push(s(
       `INSERT OR IGNORE INTO store_messages(owner,author,code,body,due,created)
-       SELECT owner,author,?,'',?,? FROM store_following WHERE author=? AND since<?
+       SELECT owner,author,?,'',?,? FROM ${following} WHERE author=? AND since<?
        AND EXISTS(SELECT 1 FROM store_feeds WHERE author=? AND lease=?)`,
       'gap:' + [...known][0],now,now,f.author,now,f.author,lease,
     ));
@@ -297,7 +306,7 @@ export async function runStore(
   }
   await s(
     `INSERT OR IGNORE INTO store_messages(owner,author,code,body,due,created)
- SELECT owner,author,'expiry:'||entitlement,'',?,? FROM store_following WHERE expires_at<=?`,
+ SELECT owner,author,'expiry:'||entitlement,'',?,? FROM ${following} WHERE expires_at<=?`,
     now,
     now,
     new Date(now + 86400000).toISOString(),
@@ -317,11 +326,11 @@ export async function runStore(
   }>();
   for (const item of queue.results) {
     const sub = await s(
-      "SELECT uid,lang FROM store_following WHERE owner=? AND author=? AND since<=?",
+      `SELECT uid,lang,entitlement FROM ${following} WHERE owner=? AND author=? AND since<=?`,
       item.owner,
       item.author,
       item.created,
-    ).first<{ uid: number; lang: string }>();
+    ).first<{ uid: number; lang: string; entitlement:string }>();
     if (!sub) {
       await s("DELETE FROM store_messages WHERE id=?", item.id).run();
       continue;
@@ -329,7 +338,15 @@ export async function runStore(
     const ru = sub.lang === "ru",
       author = item.author,
       link = "https://threadsviewer.online/@" + author;
-    const msg = item.code.startsWith("start:")
+    if(item.code.endsWith(":trial") && sub.entitlement!=="trial"){
+      await s("DELETE FROM store_messages WHERE id=?",item.id).run();
+      continue;
+    }
+    const msg = item.code==="start:trial"
+      ? (ru?"Бесплатные уведомления на 3 дня включены для @":"Free alerts for 3 days enabled for @")+author+(ru?". Без автопродления. /tracks":". No automatic renewal. /tracks")
+      : item.code==="expiry:trial"
+      ? (ru?"Пробные уведомления скоро закончатся. Списаний не будет. ":"Trial alerts end soon. You won’t be charged. ")+'<a href="'+link+'?alerts=1&amp;lang='+sub.lang+'">'+(ru?"Продолжить отслеживание @":"Continue tracking @")+author+'</a>'
+      : item.code.startsWith("start:")
       ? (ru ? "Слежение включено для @" : "Alerts activated for @") +
         author +
         " · /tracks"
@@ -362,6 +379,7 @@ export async function runStore(
         item.id,
       ).run();
     } catch (e) {
+      if (sub.entitlement==="trial" && /blocked|forbidden|deactivated/i.test(String(e)))await trialPause(db,sub.uid,author,true);
       if (/blocked|forbidden|deactivated/i.test(String(e)))
         await s(
           "UPDATE store_subs SET paused=1 WHERE owner=?",

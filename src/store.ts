@@ -1,3 +1,6 @@
+import {startTrial,trialInfo,trialPause,trialDuration} from "./storeTrial";
+import {classifyTraffic,visitorId} from "./analytics";
+import {fetchPublicProfile} from "./threads";
 import {movePremiumSlots,restoreRefundedSlots} from "./storeRenewal";
 import {allowStoreSession} from "./storeRateLimit";
 import {storeAuthorRestricted} from "./storeRestrictions";
@@ -379,7 +382,7 @@ export async function activate(
     ),
   ]);
 }
-export async function storeApi(req: Request, env: Env) {
+export async function storeApi(req: Request, env: Env, admin=false) {
   const db = env.DB,
     url = new URL(req.url),
     now = Date.now();
@@ -451,11 +454,21 @@ export async function storeApi(req: Request, env: Env) {
     );
     return response;
   }
+  if(action==="metric" && (admin||classifyTraffic(req.headers.get("user-agent")||"").kind!=="human"))return json({ok:true});
+  if(action==="metric" && body.event==="impression"){
+    await recordStep(db,owner||"anon_"+await visitorId(req,env),"watch","-","impression",lang,String(req.cf?.country||"--"));
+    return json({ok:true});
+  }
   if (!owner) return fail("session_required", 401);
+  if(admin && ["buy","status","trial","checkout"].includes(action))await recordStep(db,owner,"admin","-","test_owner",lang,"--");
+  if(action==="metric" && body.event==="open"){
+    await recordStep(db,owner,"shop","-","open",lang,String(req.cf?.country||"--"));
+    return json({ok:true});
+  }
   const s = (q: string, ...args: unknown[]) => db.prepare(q).bind(...args);
   if (action==="metric" && body.currency && Object.hasOwn(catalog,product) &&
-      ["click","link","linked","resume","redirect","blocked","error"].includes(body.event) &&
-      ["RUB","EUR","XTR"].includes(body.currency)) {
+      (["click","link","linked","resume","redirect","blocked","error","bot_open"].includes(body.event) &&
+      ["RUB","EUR","XTR"].includes(body.currency) || body.currency==="trial" && ["link","linked","bot_open"].includes(body.event))) {
     await recordStep(db,owner,product,body.currency,body.event,lang,String(req.cf?.country || "--"));
     return json({ok:true});
   }
@@ -469,6 +482,7 @@ export async function storeApi(req: Request, env: Env) {
     Object.hasOwn(catalog, product) &&
     ["view", "select", "click"].includes(body.event)
   ) {
+    await recordStep(db,owner,product,"-",body.event,lang,String(req.cf?.country||"--"));
     const cf = req.cf;
     const network =
       cf?.asn === 15169 ? "google" : cf?.asn === 24940 ? "hetzner" : "other";
@@ -552,6 +566,8 @@ export async function storeApi(req: Request, env: Env) {
       ok: true,
       linked,
       active,
+      trial:linked?await trialInfo(db,owner):null,
+      trialEnabled:env.STORE_PAUSE!=="1"&&active.includes("watch"),
       stars: stars(env),
       web: cards,
       webCurrency: lang==="ru"?"RUB":"XTR",
@@ -573,6 +589,10 @@ export async function storeApi(req: Request, env: Env) {
   if (author && !/^[a-z0-9_][a-z0-9._]{0,29}$/.test(author))
     return fail("author");
   if (["pause", "resume", "remove"].includes(action)) {
+    if(action!=="remove" && linked){
+      const link=await s("SELECT telegram_user_id FROM commerce_watch_links WHERE owner_id=?",owner).first<{telegram_user_id:number}>();
+      if(link)await trialPause(db,link.telegram_user_id,author,action==="pause");
+    }
     if (action === "remove")
       await s(
         "DELETE FROM store_subs WHERE owner=? AND author=? AND entitlement IN (SELECT id FROM store_active WHERE product='premium')",
@@ -592,6 +612,19 @@ export async function storeApi(req: Request, env: Env) {
   if (action === "link" && author && !linked && !author.endsWith(".") && !author.includes("..")) {
     // Binding creates no subscription. Paid author-specific orders still check the profile below.
     return json({ok:true,...(await createWatchLink(db, owner, author, null, now))});
+  }
+  if(action==="trial"){
+    if(!linked||!author||author.endsWith(".")||author.includes("..")||product!=="watch"||
+      !active.includes("watch")||env.STORE_PAUSE==="1")return fail("trial_unavailable",409);
+    if(await trialInfo(db,owner)||await linkedSubscription(db,owner))return fail("trial_used",409);
+    if(await storeAuthorRestricted(db,author))return fail("refresh_profile");
+    const pub=await fetchPublicProfile(author,{fast:true}).catch(()=>null);
+    const ids=pub?.exists?snapshot(author,pub.feedPosts||[]).map(p=>p.postId):[];
+    if(!ids.length)return fail("refresh_profile");
+    const start=Date.now();
+    if(!await startTrial(db,owner,author,lang,ids,start))return fail("trial_used",409);
+    await recordStep(db,owner,"watch","-","trial",lang,String(req.cf?.country||"--"));
+    return json({ok:true,expiresAt:iso(start+trialDuration)});
   }
   const p = product as Product;
   if (!Object.hasOwn(catalog, p)) return fail("product");

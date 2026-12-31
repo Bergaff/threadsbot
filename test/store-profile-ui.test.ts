@@ -364,3 +364,28 @@ it("guides English Stars checkout through linking, invoice and payment confirmat
    expect(calls.filter(c=>c==="buy")).toHaveLength(1);
  }finally{sessionStorage.clear();delete (window as any).shopOpen;delete (window as any).shopInit;document.body.replaceChildren()}
 });
+
+it.each(["ru","en"])("links Telegram and starts a trial without billing (%s)",async lang=>{
+ const {storePanel}=await import("../src/storeUi");
+ const [markup,js]=storePanel("author",lang).split("<script>");
+ document.body.innerHTML=markup;
+ const modal=document.querySelector("dialog")!;
+ modal.showModal=()=>{modal.open=true};
+ const actions:string[]=[];
+ const fetch=vi.fn(async(_:string,init:RequestInit)=>{
+   const data=JSON.parse(String(init.body));actions.push(data.action);
+   return {json:async()=>({ok:true,active:["watch"],trialEnabled:true,linked:false,plans:[],orders:[],stars:{watch:60},web:["watch"],startParameter:"test",expiresAt:new Date(Date.now()+259200000).toISOString()})};
+ });
+ new Function("fetch",js.split("</script>")[0])(fetch);
+ const click=(text:string)=>Array.from(modal.querySelectorAll("button")).find(b=>b.textContent?.includes(text))!.click();
+ try{
+   await (window as any).shopOpen("watch");
+   click(lang==="ru"?"Попробовать бесплатно":"Try 3 days free");
+   await vi.waitFor(()=>expect(modal.querySelector("input")).not.toBeNull());
+   expect(modal.textContent).not.toContain("Pay with Telegram Stars");
+   modal.querySelector<HTMLInputElement>("input")!.value="123456";
+   click(lang==="ru"?"Подтвердить код":"Confirm code");
+   await vi.waitFor(()=>expect(modal.textContent).toContain("/tracks"));
+   expect(actions.filter(a=>a!=="metric")).toEqual(["init","status","link","confirm","trial"]);
+ }finally{sessionStorage.clear();delete (window as any).shopOpen;delete (window as any).shopInit;document.body.replaceChildren()}
+});

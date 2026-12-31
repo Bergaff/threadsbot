@@ -18,8 +18,12 @@ export function storePanel(author: string, lang: string, limited=true) {
           premium: "Premium · 30 days without ads · alerts for 5 authors",
         };
   return `<div id="store-toolbar" style="display:flex;flex-wrap:wrap;gap:8px;margin:12px 0">
+<div id="watch-invite" style="flex:1 0 100%;border:1px solid currentColor;border-radius:12px;padding:14px;box-sizing:border-box;text-align:left">
+<strong>${lang==="ru"?"Следить за публикациями":"Follow new posts"}</strong>
+<p style="margin:6px 0 12px;line-height:1.45">${lang==="ru"?"Получайте новые посты в Telegram. Для новых подписчиков первые 3 дня бесплатно, без автопродления.":"Get new posts in Telegram. New subscribers can try 3 days free. No automatic renewal."}</p>
+<button class="btn-sharp btn-sharp-primary" onclick="shopOpen('watch')">${lang==="ru"?"Следить в Telegram":"Telegram alerts"}</button></div>
 <button class="btn-sharp" onclick="shopOpen('prices')">${lang === "ru" ? "Тарифы" : "Pricing"}</button>
-<button class="btn-sharp" onclick="shopOpen('watch')">${lang === "ru" ? "Следить в Telegram" : "Telegram alerts"}</button>
+
 <button class="btn-sharp" onclick="shopOpen('account')">${lang === "ru" ? "Мои покупки" : "My purchases"}</button></div>
 <dialog id="store-panel" style="margin:auto;width:min(420px,90vw);border:1px solid #8886;border-radius:20px;padding:20px;color:CanvasText;background:Canvas;max-height:85vh;overflow:auto;overflow-wrap:anywhere">
 <button style="float:right;cursor:pointer" onclick="this.parentNode.close()" aria-label="Close">✕</button><h3>Threads Viewer</h3><div id="store-body"></div></dialog>
@@ -56,7 +60,7 @@ async function call(action,data={}){
  }
  if(!v.ok&&action==='checkout'&&['expired_invoice','check_status'].includes(v.error))return {closed:v.error}
  if(!v.ok&&v.error==='pending'&&action==='buy')return {pending:true}
- if(!v.ok)throw new ShopNotice(({rate_limited:tr('Слишком много попыток. Попробуйте через 10 минут.','Too many attempts. Please try again in 10 minutes.'),rate_unavailable:'Exchange rate unavailable. Reopen pricing or try later.',price_changed:tr('Цена изменилась. Откройте тарифы заново.','Price changed. Reopen pricing to confirm.'),payment_failed:tr('Не удалось создать счёт. Попробуйте позже.','Could not create the payment. Please try again later.'),short:tr('Пока нет подтверждённых постов сверх ${COMMERCE_POLICY.freePosts}','No confirmed posts beyond ${COMMERCE_POLICY.freePosts}'),refresh_profile:tr('Обновите профиль и повторите','Refresh the profile first'),code:tr('Неверный код, ссылка истекла или открыта другая сессия. Получите новую ссылку и используйте последний код из бота.','Incorrect code, expired link, or a different browser session. Get a new link and use the latest code from the bot.'),pending:tr('Откройте «Мои покупки», чтобы продолжить оплату.','Open My purchases to resume payment.'),check_status:tr('Обновите список покупок.','Refresh your purchases.'),missing_url:tr('Не удалось открыть счёт. Повторите позже или напишите в поддержку /paysupport.','Unable to open checkout. Retry later or contact /paysupport.'),limit:tr('Лимит исчерпан','Limit reached'),already_active:tr('Уже оплачено','Already active')})[v.error]||tr('Действие недоступно. Проверьте покупки.','Unavailable. Check your purchases.'))
+ if(!v.ok)throw new ShopNotice(({trial_used:tr('Пробный период уже использован или есть подписка.','Trial already used or subscription active.'),trial_unavailable:tr('Пробный период сейчас недоступен.','Trials are currently unavailable.'),rate_limited:tr('Слишком много попыток. Попробуйте через 10 минут.','Too many attempts. Please try again in 10 minutes.'),rate_unavailable:'Exchange rate unavailable. Reopen pricing or try later.',price_changed:tr('Цена изменилась. Откройте тарифы заново.','Price changed. Reopen pricing to confirm.'),payment_failed:tr('Не удалось создать счёт. Попробуйте позже.','Could not create the payment. Please try again later.'),short:tr('Пока нет подтверждённых постов сверх ${COMMERCE_POLICY.freePosts}','No confirmed posts beyond ${COMMERCE_POLICY.freePosts}'),refresh_profile:tr('Обновите профиль и повторите','Refresh the profile first'),code:tr('Неверный код, ссылка истекла или открыта другая сессия. Получите новую ссылку и используйте последний код из бота.','Incorrect code, expired link, or a different browser session. Get a new link and use the latest code from the bot.'),pending:tr('Откройте «Мои покупки», чтобы продолжить оплату.','Open My purchases to resume payment.'),check_status:tr('Обновите список покупок.','Refresh your purchases.'),missing_url:tr('Не удалось открыть счёт. Повторите позже или напишите в поддержку /paysupport.','Unable to open checkout. Retry later or contact /paysupport.'),limit:tr('Лимит исчерпан','Limit reached'),already_active:tr('Уже оплачено','Already active')})[v.error]||tr('Действие недоступно. Проверьте покупки.','Unavailable. Check your purchases.'))
  return v
 }
 let initializing,pendingRecovery
@@ -79,6 +83,9 @@ window.shopOpen=async function(mode,retry,selected){
  }
  if(pendingRecovery){showCode(pendingRecovery,mode);return}
  const v={web:[],stars:{},...await call('status')}
+ if(mode!=='account')call('metric',{event:'open'}).catch(()=>{})
+ const trialActive=v.trial&&Date.parse(v.trial.expires_at)>Date.now()
+ if(!v.trialEnabled||v.trial||v.botSubscription||v.plans.some(x=>x.product==='watch'||x.product==='premium'))document.getElementById('watch-invite').querySelector('p').textContent=tr('Уведомления о новых постах в Telegram','Get new posts in Telegram')
  body.replaceChildren()
  const key='watch:'+author
  if(v.botSubscription)line(tr('Подписка Telegram действует и на сайте до ','Telegram subscription active on the website until ')+when(v.botSubscription.expires_at))
@@ -172,6 +179,10 @@ window.shopOpen=async function(mode,retry,selected){
    if(pending(o)&&(lang==='ru'||o.currency==='XTR'))resume(o)
  }
  for(const x of v.files)for(const format of ['csv','html'])button('@'+x.author+' · '+format.toUpperCase()+' · '+when(x.expires),()=>location.assign('/store/download?id='+encodeURIComponent(x.id)+'&format='+format+'&lang='+lang))
+ if(trialActive&&!v.subs.some(s=>s.author===v.trial.author)){
+   line(tr('Пробный период @','Trial @')+v.trial.author+tr(' до ',' until ')+when(v.trial.expires_at))
+   v.subs.push({...v.trial,product:'trial'})
+ }
  for(const s of v.subs){
  button('@'+s.author+' · '+(s.paused?tr('Возобновить','Resume'):tr('Пауза','Pause')),async()=>{await call(s.paused?'resume':'pause',{author:s.author});await shopOpen(mode)})
  if(s.product==='premium')button(tr('Освободить слот @','Free slot @')+s.author,async()=>{if(confirm(tr('Отключить уведомления?','Stop alerts?'))){await call('remove',{author:s.author});await shopOpen(mode)}})
@@ -184,10 +195,28 @@ window.shopOpen=async function(mode,retry,selected){
  button(tr('Поддержка · /paysupport','Support · /paysupport'),()=>window.open('https://t.me/threadsreaderbot','_blank','noopener'))
  return
  }
+ async function activateTrial(){
+   const result=await call('trial',{product:'watch'})
+   document.getElementById('watch-invite').querySelector('p').textContent=tr('Уведомления о новых постах в Telegram','Get new posts in Telegram')
+   body.replaceChildren()
+   line(tr('Уведомления для @','Alerts for @')+author+tr(' включены до ',' enabled until ')+when(result.expiresAt)).style.fontWeight='700'
+   line(tr('Автоматических списаний нет. Управление в боте — /tracks.','No automatic charges. Manage alerts in the bot with /tracks.'))
+   button(tr('Мои покупки','My purchases'),()=>shopOpen('account'))
+ }
  if(mode==='watch'){
+ if(trialActive&&v.trial.author===author){
+   line((v.trial.paused?tr('Пробный период на паузе до ','Trial paused until '):tr('Пробный период до ','Trial until '))+when(v.trial.expires_at))
+   line(tr('При покупке 30 дней отсчитываются сразу.','If you purchase now, your 30 days start immediately.'))
+ }
+ if(v.trialEnabled&&!v.trial&&!premium&&!v.botSubscription&&!v.plans.some(x=>x.product==='watch')){
+   const trialLabel=tr('Попробовать бесплатно на 3 дня','Try 3 days free')
+   line(tr('Один автор на 72 часа. Без карты и автопродления. Один раз на Telegram-аккаунт.','One author for 72 hours. No card or auto-renewal. Once per Telegram account.'))
+   button(trialLabel,()=>v.linked?activateTrial():connect(trialLabel,'watch','trial')).classList.add('btn-sharp-primary')
+ }
  line('@'+author+' · '+tr('Проверяем публичные посты примерно раз в 6 часов. Новые посты приходят в личный чат.','Public posts checked about every 6 hours. New posts arrive in your private chat.'))
  }
  async function connect(label,p,currency){
+   const trial=currency==='trial'
    track(p,currency,'link')
    let token=sessionStorage.getItem(key)
    if(!token){
@@ -197,11 +226,14 @@ window.shopOpen=async function(mode,retry,selected){
    stopTimer()
    body.replaceChildren()
    line(label)
-   line(tr('Откройте бота, нажмите «Старт» и подтвердите привязку. Вернитесь в эту вкладку и введите 6 цифр из бота. Привязка бесплатна.','First, connect Telegram (free): 1. Open Telegram, tap Start and confirm linking. 2. Return to this tab and enter the 6-digit code. 3. Select Confirm code, then select Pay with Telegram Stars to receive your invoice.'))
+   if(lang==='en')line(trial?'Step 1 of 2 · Link Telegram':'Step 1 of 3 · Link Telegram').style.fontWeight='700'
+   if(trial)line(tr('Нажмите «Старт» в боте, подтвердите привязку и введите здесь 6 цифр. Код включит бесплатные уведомления на 3 дня.','Tap Start in the bot, confirm the link and enter the six digits here to start free alerts for 3 days.'))
+   else line(tr('Откройте бота, нажмите «Старт» и подтвердите привязку. Вернитесь в эту вкладку и введите 6 цифр из бота. Привязка бесплатна.','First, connect Telegram (free): 1. Open Telegram, tap Start and confirm linking. 2. Return to this tab and enter the 6-digit code. 3. Select Confirm code, then select Pay with Telegram Stars to receive your invoice.'))
    line(tr('Один Telegram можно подключить в разных браузерах. Покупки остаются в своей сессии; для переноса используйте код восстановления в «Моих покупках».','You can connect the same Telegram in multiple browsers. Purchases stay in their original session; use a recovery code in My purchases to access them elsewhere.'))
-   const a=document.createElement('a');a.textContent=tr('Открыть Telegram','Open Telegram');a.className='btn-sharp';a.href='https://t.me/threadsreaderbot?start='+token;a.target='_blank';a.rel='noopener noreferrer';body.appendChild(a)
+   const a=document.createElement('a');a.textContent=tr('Открыть Telegram','Open Telegram');a.className='btn-sharp';a.href='https://t.me/threadsreaderbot?start='+token;a.onclick=()=>track(p,currency,'bot_open');a.target='_blank';a.rel='noopener noreferrer';body.appendChild(a)
    const input=document.createElement('input');input.type='text';input.inputMode='numeric';input.maxLength=6;input.autocomplete='one-time-code';input.placeholder=tr('Код из Telegram','Telegram code');input.style.cssText='display:block;width:100%;padding:10px;margin-top:12px;box-sizing:border-box;font-size:16px';body.appendChild(input)
-   button(tr('Подтвердить код','Confirm code'),async()=>{await call('confirm',{code:input.value.trim(),token});track(p,currency,'linked');sessionStorage.removeItem(key);await shopOpen(mode,retry,p)})
+   if(lang==='en')line(trial?'Step 2 of 2 · Confirm to start free alerts':'Step 2 of 3 · Confirm your code here').style.fontWeight='700'
+   button(tr('Подтвердить код','Confirm code'),async()=>{await call('confirm',{code:input.value.trim(),token});track(p,currency,'linked');sessionStorage.removeItem(key);if(trial)return activateTrial();await shopOpen(mode,retry,p)})
    if(lang==='en'){const help=document.createElement('details');const summary=document.createElement('summary');summary.textContent='Link expired or not working?';help.appendChild(summary);body.appendChild(help);const retry=button('Get a new link',()=>{sessionStorage.removeItem(key);return connect(label,p,currency)});help.appendChild(retry)}
    else button('Получить новую ссылку',()=>{sessionStorage.removeItem(key);return connect(label,p,currency)})
    button(tr('Назад','Back'),()=>shopOpen(mode,retry))
@@ -233,6 +265,7 @@ window.shopOpen=async function(mode,retry,selected){
  if(p!=='watch')line(tr('До 100 доступных публикаций на профиль, включая первые 30.','Up to 100 available posts per profile, including the first 30.'))
  if(p==='watch'||p==='premium')line(tr('Уведомления о новых публикациях приходят в Telegram. Проверяем примерно раз в 6 часов.','Get new post alerts in Telegram. We check about every 6 hours.'))
  if(isRenew)line(tr('Срок добавится к окончанию действующего тарифа. Новые права независимы от прежних.','The duration is added after the current plan expires. The new rights remain independent.'))
+ if(lang==='en'&&v.linked&&selected===p)line('Step 3 of 3 · Pay in Telegram').style.fontWeight='700'
  line(tr('Выберите способ оплаты. Без автопродления.',v.linked?'Select Pay with Telegram Stars to send an invoice to your linked bot. Then pay in Telegram and return here. One-time payment; no automatic renewal.':'Select Continue to connect Telegram for free. After connecting, return here to send and pay the invoice. One-time payment; no automatic renewal.'))
  for(const method of ['web','stars']){
  if(method==='web'&&!card||method==='stars'&&!hasStars)continue
@@ -287,7 +320,19 @@ window.shopOpen=async function(mode,retry,selected){
  button(tr('Мои покупки','My purchases'),()=>shopOpen('account'))
  }catch(err){showError(err)}
 }
+if(typeof IntersectionObserver!=='undefined'){
+ const observer=new IntersectionObserver(entries=>{
+   if(entries.some(entry=>entry.isIntersecting && entry.intersectionRatio>=0.5)){
+     observer.disconnect()
+     const day=new Date().toISOString().slice(0,10)
+     try{if(sessionStorage.getItem('watch-impression')===day)return}catch{}
+     call('metric',{event:'impression'}).then(()=>sessionStorage.setItem('watch-impression',day)).catch(()=>{})
+   }
+ },{threshold:0.5})
+ observer.observe(document.getElementById('watch-invite'))
+}
 if(location.search.includes('purchases=1'))shopOpen('account')
+else if(new URLSearchParams(location.search).get('alerts')==='1')shopOpen('watch')
 })()
 </script>`;
 }

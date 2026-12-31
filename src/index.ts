@@ -1669,7 +1669,7 @@ export default {
     const startedAt = Date.now();
     const path=new URL(request.url).pathname;
     const store=env.STORE_ENABLED==="1";
-    if(store && path.startsWith("/store/"))return storeApi(request,env);
+    if(store && path.startsWith("/store/"))return storeApi(request,env,await verifyAdmin(request,env));
     const profileApi=path.startsWith("/api/profile/");
     const commentsApi=/^\/api\/comments\/[a-zA-Z0-9._]+\/\d+$/.test(path);
     const gate=store && env.STORE_LIMITS==="1";

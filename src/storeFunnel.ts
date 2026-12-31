@@ -19,9 +19,9 @@ export async function recordStep(db:D1Database, owner:string, product:string, cu
     .catch(()=>console.warn("Store metric unavailable"));
 }
 
-export async function funnelReport(db:D1Database) {
+export async function funnelReport(db:D1Database,env?:Env) {
   // Client events cannot create a payment or delivery milestone.
-  const source=`WITH steps AS (
+  const source=`WITH raw AS (
     SELECT owner_id,product,currency,step,seen_at,lang,country,n FROM store_funnel
       WHERE day>=date('now','-13 days')
     UNION ALL
@@ -32,7 +32,7 @@ export async function funnelReport(db:D1Database) {
       CASE WHEN currency='XTR' AND status='pending' AND created_at<=strftime('%Y-%m-%dT%H:%M:%fZ','now','-15 minutes')
       THEN 'expired' ELSE status END,updated_at,json_extract(terms_json,'$.lang'),'',1
       FROM commerce_orders WHERE updated_at>=date('now','-13 days') AND status!='created'
-  ) `;
+  ), steps AS (SELECT * FROM raw WHERE ${env?realOwner(env,"owner_id"):"1"} AND step!='test_owner') `;
   return withTable(db,()=>db.batch<Record<string,unknown>>([
     db.prepare(source+`SELECT product AS Тариф,currency AS Валюта,lang AS Язык,
       count(DISTINCT CASE WHEN step='click' THEN owner_id END) AS Нажали,
@@ -44,15 +44,15 @@ export async function funnelReport(db:D1Database) {
       count(DISTINCT CASE WHEN step IN ('paid','fulfilled','refund_pending','refunded') THEN owner_id END) AS Оплатили,
       count(DISTINCT CASE WHEN step='fulfilled' THEN owner_id END) AS Выдано,
       count(DISTINCT CASE WHEN step='refunded' THEN owner_id END) AS Возврат
-      FROM steps GROUP BY product,currency,lang ORDER BY 4 DESC`),
+      FROM steps WHERE currency NOT IN ('-','trial') GROUP BY product,currency,lang ORDER BY 4 DESC`),
     db.prepare(source+`SELECT datetime(s.seen_at,'+3 hours') AS МСК,substr(s.owner_id,1,10) AS Посетитель,
       l.telegram_user_id AS Telegram,s.country AS Страна,s.lang AS Язык,s.product AS Тариф,
       s.currency AS Валюта,s.step AS Этап,s.n AS Раз
       FROM steps s LEFT JOIN commerce_watch_links l ON l.owner_id=s.owner_id
-      ORDER BY s.seen_at DESC, s.step='order' LIMIT 200`),
+      WHERE s.step!='impression' ORDER BY s.seen_at DESC, s.step='order' LIMIT 200`),
     db.prepare(`WITH clicks AS (
       SELECT owner_id,product,currency,lang,min(seen_at) AS clicked FROM store_funnel
-      WHERE day>=date('now','-13 days') AND step='click' GROUP BY owner_id,product,currency,lang
+      WHERE day>=date('now','-13 days') AND step='click' AND ${env?realOwner(env,'owner_id'):'1'} GROUP BY owner_id,product,currency,lang
     ), buyers AS (
       SELECT c.*,EXISTS(SELECT 1 FROM commerce_orders o
         JOIN commerce_payment_charges a ON a.order_id=o.id
@@ -65,9 +65,59 @@ export async function funnelReport(db:D1Database) {
 }
 
 export const stepLabels:Record<string,string>={
+  open:"Открыл магазин",impression:"Увидел отслеживание",trial:"Включил пробный период",bot_open:"Открыл бота",view:"Увидел тариф",select:"Выбрал тариф",
   click:"Нажал оплату",link:"Начал привязку",linked:"Привязал Telegram",resume:"Продолжил оплату",
   redirect:"Переход к кассе или боту",blocked:"Есть другой счёт",error:"Ошибка оформления",
   order:"Создан заказ",pending:"Счёт ждёт оплаты",precheck:"Stars проверены",paid:"Оплачен",
   fulfilled:"Доступ выдан",cancelled:"Отменён",expired:"Истёк",failed:"Ошибка счёта",
   refund_pending:"Ожидает возврата",refunded:"Возврат"
 };
+
+import {adminIds,excludedIds,type Env} from "./config";
+
+// Only verified admin sessions and linked excluded accounts are marked by the server.
+// The owner identified by the operator in the historical checkout diagnostics was a test.
+export function realOwner(env:Env,col:string){
+  const ids=[...new Set([...adminIds(env),...excludedIds(env)])].filter(Number.isSafeInteger);
+  const prefixes=(env.STORE_TEST_VISITORS||"").split(",").map(x=>x.trim()).filter(x=>/^[a-zA-Z0-9_-]{10}$/.test(x));
+  return `${col} NOT IN (SELECT owner_id FROM commerce_watch_links WHERE telegram_user_id IN (${ids.join(",")||"0"}))
+    AND ${col} NOT IN (SELECT owner_id FROM store_funnel WHERE step='test_owner')
+    ${prefixes.map(x=>"AND substr("+col+",1,10)!='"+x+"'").join(" ")}`;
+}
+
+export async function salesSummary(env:Env,now=Date.now()){
+  const db=env.DB;
+  const result=await withTable(db,()=>db.batch<Record<string,number>>([1,7].map(days=>{
+    const from=new Date(now-days*86400000).toISOString();
+    return db.prepare(`WITH events AS (
+      SELECT owner_id,step FROM store_funnel WHERE day>=substr(?1,1,10) AND seen_at>=?1 AND step!='test_owner'
+      UNION ALL SELECT o.owner_id,'charged' FROM commerce_orders o JOIN commerce_payment_charges c
+        ON o.id=c.order_id WHERE c.confirmed_at>=?2 AND o.status IN ('paid','fulfilled')
+    ), people AS (
+      SELECT owner_id,max(step='impression') seen,max(step='open') opened,max(step='view') viewed,
+      max(step='select') chosen,max(step='click') clicked,max(step='bot_open') bot,
+      max(step='linked') linked,max(step='redirect') sent,max(step='charged') paid,
+      max(step='trial') trial,max(step='error') failed
+      FROM events WHERE ${realOwner(env,"owner_id")} GROUP BY owner_id
+    ) SELECT sum(seen) seen,sum(opened) opened,sum(viewed) viewed,sum(chosen) chosen,sum(clicked) clicked,
+       sum(bot) bot,sum(linked) linked,sum(sent) sent,sum(paid) paid,sum(trial) trial,sum(failed) failed,
+       sum(viewed AND NOT chosen AND NOT clicked AND NOT paid AND NOT trial) no_choice,
+       sum(chosen AND NOT clicked AND NOT sent AND NOT paid) no_click,
+       sum(clicked AND NOT sent AND NOT paid) no_send,sum(sent AND NOT paid) no_paid FROM people`).bind(from,from);
+  })));
+  const count=(key:string)=>result.map(r=>Number(r.results[0]?.[key]||0)).join(" / ");
+  return [
+    "Магазин · 24 ч / 7 дней",
+    "Увидели предложение отслеживания ≈ "+count("seen"),
+    "Открыли магазин "+count("opened")+" · видели тарифы "+count("viewed"),
+    "Пробных запусков "+count("trial"),
+    "Выбрали тариф "+count("chosen")+" · нажали оплату "+count("clicked"),
+    "Открыли бота для привязки "+count("bot")+" · привязали "+count("linked"),
+    "Перешли к счёту "+count("sent")+" · оплатили "+count("paid"),
+    "Ошибки оформления "+count("failed"),
+    "Без следующего шага за период",
+    "После показа тарифа "+count("no_choice")+" · после выбора "+count("no_click"),
+    "До перехода к счёту "+count("no_send")+" · после перехода "+count("no_paid"),
+    "Уникальные профили магазина. Показы до входа приблизительны. Известные тесты исключены."
+  ].join("\n");
+}

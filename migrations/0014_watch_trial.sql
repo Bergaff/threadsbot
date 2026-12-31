@@ -1,0 +1,5 @@
+CREATE TABLE IF NOT EXISTS store_trials(
+ uid INTEGER PRIMARY KEY, owner TEXT NOT NULL UNIQUE REFERENCES commerce_owners(id),
+ author TEXT NOT NULL, since INTEGER NOT NULL, expires_at TEXT NOT NULL,
+ lang TEXT NOT NULL, paused INTEGER NOT NULL DEFAULT 0
+);

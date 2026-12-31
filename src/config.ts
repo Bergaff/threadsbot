@@ -3,6 +3,7 @@ export interface Env {
   FREE_WEB_BROWSER_MINUTES?:string;
   FREE_WEB_ECONOMY_MINUTES?:string;
   WEB_BROWSER_ECONOMY?:string;
+  STORE_TEST_VISITORS?:string;
   STORE_ENABLED?:string;
   STORE_STARS?:string;
   SITE_AUTH_SECRET?:string;

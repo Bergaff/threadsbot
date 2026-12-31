@@ -7,6 +7,8 @@ import {settle,activate,rights,limitedComments,storeApi,account,snapshot} from '
 import {createCommerceSession,recoverCommerceSession,commerceSessionCookie} from './src/commerceSession'
 import {adFree,readExtras,telegramPlan} from './src/storeReading'
 import {commerceTermsSnapshot} from './src/commerceCatalog'
+import {startTrial,trialPause,trialInfo,audience} from './src/storeTrial'
+import {salesSummary,recordStep} from './src/storeFunnel'
 import {watchBot,runStore} from './src/storeWatch'
 import {starUpdate} from './src/storeStars'
 import {markStoreAuthorRestricted,clearStoreAuthorRestriction} from './src/storeRestrictions'
@@ -166,7 +168,7 @@ check(diagnostic.includes('HTTP 400')&&diagnostic.includes('проверьте �
 // Full Stars path from a fresh browser session, using only mocked Telegram transport.
 const starEnv={...config,STORE_PRODUCTS:"day,history",TELEGRAM_TOKEN:"test",WEBHOOK_SECRET:"test"}
 const starSession=await createCommerceSession(db,Date.now())
-const site=async (action,extra={})=>storeApi(new Request('https://x.test/store/api',{method:'POST',headers:{cookie:commerceSessionCookie(starSession.sessionToken).split(';')[0],origin:'https://x.test','Content-Type':'application/json'},body:JSON.stringify({action,lang:'en',product:'day',method:'stars',amountMinor:'30',currency:'XTR',...extra})}),starEnv)
+const site=async (action,extra={})=>storeApi(new Request('https://x.test/store/api',{method:'POST',headers:{'user-agent':'Mozilla/5.0',cookie:commerceSessionCookie(starSession.sessionToken).split(';')[0],origin:'https://x.test','Content-Type':'application/json'},body:JSON.stringify({action,lang:'en',product:'day',method:'stars',amountMinor:'30',currency:'XTR',...extra})}),starEnv)
 await db.prepare("DROP TABLE IF EXISTS store_funnel").run()
 for(let i=0;i<2;i++)check((await site('metric',{event:'click'})).ok,'click')
 check(!(await site('metric',{event:'paid'})).ok,'no client payment event')
@@ -365,6 +367,31 @@ for (const [p,uid,amount] of [['history',901,20],['premium',902,90],['watch',903
 
 
 
+
+await db.prepare("DROP TABLE IF EXISTS store_trials").run()
+const t1=await createCommerceSession(db,Date.now()),t2=await createCommerceSession(db,Date.now())
+for(const o of [t1,t2])await s("INSERT INTO commerce_watch_links VALUES(?,?,?)",o.ownerId,49494,Date.now()).run()
+const t0=Date.now()-60000
+check(await startTrial(db,t1.ownerId,"trialauthor","en",["anchor1"],t0),"trial starts")
+check(!await startTrial(db,t2.ownerId,"other","en",["anchor2"],t0),"no repeat from another browser")
+check(Date.parse((await trialInfo(db,t2.ownerId)).expires_at)===t0+72*3600000,"72h")
+check(!await s("SELECT 1 FROM commerce_orders WHERE owner_id=?",t1.ownerId).first(),"no trial order")
+const audienceCount=async()=>!!await s("SELECT 1 FROM "+audience+" WHERE uid=49494").first()
+check(await audienceCount(),"trial participates")
+await s("UPDATE store_feeds SET due=? WHERE author='trialauthor'",t0).run()
+const delivered=[]
+await runStore(env,async name=>name==='trialauthor'?{exists:true,feedPosts:[{id:'fresh123',date:new Date().toISOString(),text:'new post'},{id:'anchor1'}]}:null,
+ {sendMessage:async(uid,text)=>{if(uid===49494)delivered.push(text);return {message_id:7}}},async()=>null)
+check(delivered.some(x=>x.includes('new post'))&&delivered.some(x=>x.includes('Free alerts')),'trial notification')
+await trialPause(db,49494,'trialauthor',true)
+check(!await audienceCount(),"trial paused")
+await trialPause(db,49494,'trialauthor',false)
+check(await audienceCount(),"trial resumed")
+await s("UPDATE store_trials SET expires_at=? WHERE uid=49494",new Date(t0).toISOString()).run()
+check(!await audienceCount()&&!await startTrial(db,t1.ownerId,"other","en",["anchor2"],Date.now()),"trial expired once")
+await recordStep(db,t1.ownerId,"watch","-","trial","en","US")
+check((await salesSummary(env)).includes("Пробных запусков 1 / 1"),"trial in summary")
+check((await salesSummary({...env,STATS_EXCLUDE_IDS:"49494"})).includes("Пробных запусков 0 / 0"),"exclude test user")
 return Response.json({ok:true})
 }}
 `;

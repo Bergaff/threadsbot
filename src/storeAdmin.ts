@@ -1,4 +1,4 @@
-import { funnelReport, stepLabels } from "./storeFunnel";
+import { realOwner, salesSummary, funnelReport, stepLabels } from "./storeFunnel";
 import { storeHealth } from "./storeHealth";
 import type { Env } from "./config";
 import { stars } from "./storeStars";
@@ -93,8 +93,9 @@ export async function storeAdmin(req: Request, env: Env) {
     return Response.redirect(new URL("/admin/store", req.url).href, 303);
   }
   const eur = await euroReady(env.DB);
-  const funnel = await funnelReport(env.DB).catch(()=>null);
-  const funnelHtml = funnel ? `<h2>Путь к оплате за 14 дней</h2>
+  const funnel = await funnelReport(env.DB,env).catch(()=>null);
+  const summary=await salesSummary(env).catch(()=>"");
+  const funnelHtml = funnel ? `<pre style="white-space:pre-wrap;font:inherit">${esc(summary)}</pre><h2>Путь к оплате за 14 дней</h2>
   <p>Доля покупателей, у которых после выбора способа оплаты зарегистрирован платёж за тот же тариф в той же валюте и языковой версии. Возвраты показаны отдельно.</p>
   ${table(funnel[2].results)}
   <p>Уникальные покупатели на каждом этапе по тарифу, валюте и языку. Переход означает нажатие для открытия кассы или бота. Оплату и выдачу подтверждает сервер.</p>
@@ -109,7 +110,7 @@ export async function storeAdmin(req: Request, env: Env) {
     Record<string, unknown>
   >([
     env.DB.prepare(
-      "SELECT product,status,currency,count(*) AS orders,sum(amount_minor)/CASE WHEN currency='XTR' THEN 1.0 ELSE 100.0 END AS total FROM commerce_orders WHERE created_at>=strftime('%Y-%m-%dT%H:%M:%fZ','now','-7 days') GROUP BY product,status,currency",
+      `SELECT product,status,currency,count(*) AS orders,sum(amount_minor)/CASE WHEN currency='XTR' THEN 1.0 ELSE 100.0 END AS total FROM commerce_orders WHERE created_at>=strftime('%Y-%m-%dT%H:%M:%fZ','now','-7 days') AND ${realOwner(env,"owner_id")} GROUP BY product,status,currency`,
     ),
     env.DB.prepare(
       "SELECT day,country,network,lang,product,event,n FROM store_events WHERE day>=date('now','-6 days') ORDER BY day DESC,n DESC LIMIT 200",

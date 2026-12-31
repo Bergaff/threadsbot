@@ -1741,8 +1741,8 @@ const I18N = {
     recent_profiles_title: "История просмотров",
     clear_history: "Очистить",
     popular_creators_title: "Популярные авторы",
-    favorites_title: "Закладки",
-    favorite_add: "В закладки",
+    favorites_title: "Избранное",
+    favorite_add: "В избранное",
     favorite_remove: "В закладках",
     track_in_bot: "Отслеживать в Telegram",
     support_title: "Остались вопросы? Напишите нам",
@@ -1827,7 +1827,7 @@ const I18N = {
     clear_history: "Clear",
     popular_creators_title: "Popular creators",
     favorites_title: "Favorites",
-    favorite_add: "Bookmark",
+    favorite_add: "Add to favorites",
     favorite_remove: "Bookmarked",
     track_in_bot: "Track in Telegram",
     support_title: "Have questions? Contact us",
@@ -2168,6 +2168,7 @@ export function renderHomePage(
         <div class="history-header">
           <span class="history-title">${t.favorites_title}</span>
         </div>
+        <p style="font-size:13px;margin:6px 0 10px">${lang==="ru"?"Закладки сохраняются в этом браузере.":"Favorites are saved in this browser."}</p>
         <div id="favoritesList" class="history-list"></div>
       </div>
 
@@ -2326,6 +2327,7 @@ export function renderHomePage(
     }
     function loadFavorites() {
       try {
+        document.getElementById('favoritesSection').style.display='none';
         var raw = localStorage.getItem('threads_favorites');
         if (!raw) return;
         var list = JSON.parse(raw);
@@ -2333,13 +2335,20 @@ export function renderHomePage(
         var sec = document.getElementById('favoritesSection');
         var container = document.getElementById('favoritesList');
         if (!sec || !container) return;
-        container.innerHTML = list.map(function(item) {
+        container.innerHTML = list.map(function(item,index) {
           var u = (typeof item === 'string' ? item : (item.username || '')).replace(/^@/, '');
-          return '<a href="/@' + encodeURIComponent(u) + (currentLang === 'en' ? '?lang=en' : '') + '" class="history-chip">' +
+          return '<span style="display:inline-flex;align-items:center"><a href="/@' + encodeURIComponent(u) + (currentLang === 'en' ? '?lang=en' : '') + '" class="history-chip">' +
             '<span class="history-chip-avatar">[@]</span>' +
             '<span class="history-chip-name">@' + escHtml(u) + '</span>' +
-          '</a>';
+          '</a><button type="button" class="history-clear-btn" style="padding:8px" aria-label="'+(currentLang==='en'?'Remove from favorites':'Удалить из избранного')+' @'+escHtml(u)+'" data-remove="'+index+'">×</button></span>';
         }).join('');
+        container.querySelectorAll('[data-remove]').forEach(function(btn){
+          btn.onclick=function(){
+            list.splice(Number(btn.dataset.remove),1);
+            localStorage.setItem('threads_favorites',JSON.stringify(list));
+            loadFavorites();
+          };
+        });
         sec.style.display = 'block';
       } catch (e) {}
     }
@@ -2967,9 +2976,10 @@ export function renderProfilePage(
           var u = typeof item === 'string' ? item : (item.username || '');
           return u.toLowerCase() === currentUsername.toLowerCase();
         });
+        document.getElementById('favToggleBtn').setAttribute('aria-pressed',String(isFav));
         var lbl = document.getElementById('favBtnLabel');
         if (lbl) {
-          lbl.innerText = isFav ? ('[-] ' + (currentLang === 'en' ? 'Bookmarked' : 'В закладках')) : ('[+] ' + (currentLang === 'en' ? 'Bookmark' : 'В закладки'));
+          lbl.innerText = isFav ? ('[-] ' + (currentLang === 'en' ? 'In favorites' : 'В избранном')) : ('[+] ' + (currentLang === 'en' ? 'Add to favorites' : 'В избранное'));
         }
       } catch (e) {}
     }
