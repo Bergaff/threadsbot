@@ -373,7 +373,7 @@ window.shopOpen=async function(mode,retry,selected){
  const isRenew=['day','history','watch','premium'].includes(p)&&v.plans.some(x=>x.product===p&&(!x.author_id||x.author_id===author))
  if((premium&&p!=='premium')||!v.active.includes(p)||!isRenew&&v.plans.some(x=>p==='history'?(x.product==='day'||x.product==='history'&&!x.author_id&&v.reading?.paid!==0):x.product===p&&(!x.author_id||x.author_id===author)))continue
  if(v.botSubscription){
-   if(p==='watch')button(tr('Следить через подписку Telegram','Track with your Telegram subscription'),()=>window.open('https://t.me/threadsreaderbot?start=track_'+encodeURIComponent(author),'_blank','noopener'))
+   if(p==='watch')button(tr('Следить через подписку Telegram','Track with your Telegram subscription'),()=>window.open('https://t.me/threadsreaderbot?start=track_'+encodeURIComponent(author.replaceAll('.','-')),'_blank','noopener'))
    continue
  }
  const card=lang==='ru'&&v.web.includes(p)

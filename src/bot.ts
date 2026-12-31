@@ -78,8 +78,37 @@ export class Bot {
   if(isAdmin(this.env,uid)&&/^\d+\s+.+/s.test(raw)){const match=raw.match(/^(\d+)\s+(.+)$/s)!;await this.answerTicket(cid,Number(match[1]),match[2]);return}
   await this.username(m,raw);
  }
- private async start(m:TgMessage){const uid=m.from!.id,cid=m.chat.id;const payload=((m.text||"").trim().split(/\s+/)[1]||"");if(payload.startsWith("track_")){const target=payload.slice(6);await this.track(m,target);return}if(payload==="web_adfree"||payload==="adfree"){await this.webLink(m);return}if(payload==="ads"){await this.adsRequest(m);return}const don=parseDonatePayload(payload);if(don){if(don.method==="crypto")await this.cryptoDonate(cid,uid,don.donation);else await this.starsDonate(cid,uid,don.donation);return}const buy=parseBuyPayload(payload);if(buy){await this.starsInvoice(cid,uid,buy.plan);return}if(!await this.db.hasLang(uid)){let lang=(m.from!.language_code||"ru").slice(0,2);if(!languages.includes(lang as any))lang="en";await this.db.setLang(uid,lang);await this.tg.sendMessage(cid,"🌍 Выберите язык / Select language / Sprache wählen:",this.languageKb());return}const [lang,sub,u]=await Promise.all([this.lang(uid),this.db.subscription(uid),this.db.usage(uid)]);const plan=uid===cid?await this.sitePlan(uid):null;
- const status=plan?(plan.product==="history"?"Mini":plan.product==="day"?(lang==="en"?"Day pass":"Сутки"):"Premium")+" · /status":sub?.active?text("subscription_active",lang,{days:Number(sub.days_left)}):text("free_limit",lang,{daily:Math.max(0,LIMITS.freeDaily-u.daily),monthly:Math.max(0,LIMITS.freeMonthly-u.monthly)});await this.tg.sendMessage(cid,text("welcome",lang,{status}));this.removeButtons(cid).catch(()=>{});this.db.logEvent(uid,"start").catch(()=>{})}
+ private async subscriptionPlans(uid:number,cid:number){
+    const lang=await this.lang(uid);
+    const isEn = lang==="en";
+    const title = isEn ? "Choose a subscription in Telegram Stars. Also works on the linked website." : "Выберите подписку за Telegram Stars. Действует и на привязанном сайте.";
+    const siteUrl = this.env.SITE_URL || "https://threadsviewer.online";
+    const rows = PLANS.map((p) => [
+      {text: `${planDuration(p, isEn ? "en" : "ru")} — ${p.stars} ⭐`, callback_data:`sub:stars:${p.days}`},
+    ]);
+    await this.buttons(cid, title, kb([
+      ...rows,
+      [{text: isEn ? `📄 Terms & Refund Policy` : `📄 Оферта и условия возврата`, url: `${siteUrl}/terms`}],
+    ]));
+    return;
+  }
+ private async start(m:TgMessage){const uid=m.from!.id,cid=m.chat.id;const payload=((m.text||"").trim().split(/\s+/)[1]||"");
+ // Telegram start parameters cannot contain a dot. Threads names cannot
+ // contain a hyphen, so this also accepts old plain handles from cached pages.
+ const profile=payload.match(/^(view|track|sub)_([a-z0-9._-]{2,30})$/i);
+ if(payload==="subscribe"||profile){
+   if(!await this.db.hasLang(uid)){
+     const language=(m.from!.language_code||"ru").slice(0,2);
+     await this.db.setLang(uid,languages.includes(language as any)?language:"en");
+   }
+   const target=profile?.[2].replaceAll("-",".");
+   if(profile?.[1]==="view"&&target)return this.username(m,target);
+   if(profile?.[1]==="track"&&target)return this.track(m,target);
+   if((await this.db.subscription(uid))?.active || (cid===uid&&(await this.sitePlan(uid))?.product==="premium"))return this.subscribe(m);
+   return this.subscriptionPlans(uid,cid);
+ }
+ if(payload==="web_adfree"||payload==="adfree"){await this.webLink(m);return}if(payload==="ads"){await this.adsRequest(m);return}const don=parseDonatePayload(payload);if(don){if(don.method==="crypto")await this.cryptoDonate(cid,uid,don.donation);else await this.starsDonate(cid,uid,don.donation);return}const buy=parseBuyPayload(payload);if(buy){await this.starsInvoice(cid,uid,buy.plan);return}if(!await this.db.hasLang(uid)){let lang=(m.from!.language_code||"ru").slice(0,2);if(!languages.includes(lang as any))lang="en";await this.db.setLang(uid,lang);await this.tg.sendMessage(cid,"🌍 Выберите язык / Select language / Sprache wählen:",this.languageKb());return}const [lang,sub,u]=await Promise.all([this.lang(uid),this.db.subscription(uid),this.db.usage(uid)]);const plan=uid===cid?await this.sitePlan(uid):null;
+ const status=plan?(plan.product==="history"?"Mini":plan.product==="day"?(lang==="en"?"Day pass":"Сутки"):"Premium")+" · /status":sub?.active?text("subscription_active",lang,{days:Number(sub.days_left)}):text("free_limit",lang,{daily:Math.max(0,LIMITS.freeDaily-u.daily),monthly:Math.max(0,LIMITS.freeMonthly-u.monthly)});await this.buttons(cid,text("welcome",lang,{status}),kb([[{text:text("subscribe",lang),callback_data:"sub:choose"}]]));this.db.logEvent(uid,"start").catch(()=>{})}
  private languageKb(){return kb([[{text:LANGUAGE_NAMES.ru,callback_data:"set_lang:ru"},{text:LANGUAGE_NAMES.en,callback_data:"set_lang:en"}],[{text:LANGUAGE_NAMES.de,callback_data:"set_lang:de"},{text:LANGUAGE_NAMES.es,callback_data:"set_lang:es"}],[{text:LANGUAGE_NAMES.pt,callback_data:"set_lang:pt"}]])}
  private async language(m:TgMessage){await this.tg.sendMessage(m.chat.id,text("select_language",await this.lang(m.from!.id)),this.languageKb());this.removeButtons(m.chat.id).catch(()=>{})}
  private async help(m:TgMessage){let value=text("help",await this.lang(m.from!.id));if(isAdmin(this.env,m.from!.id))value+="\n\n🔐 /admin\n🧭 /diag\n📂 /accounts\n🩺 /account_check\n🗑 /account_del имя\n📦 /account_export имя\n➕ Пришли JSON файл (подпись = имя аккаунта) — добавить";await this.tg.sendMessage(m.chat.id,value);this.removeButtons(m.chat.id).catch(()=>{})}
@@ -196,18 +225,7 @@ const id=await this.db.createTicket(m.from!.id,m.from!.username||String(m.from!.
  private async username(m:TgMessage,raw:string){const username=parseThreadsUsername(raw),uid=m.from!.id,lang=await this.lang(uid);if(!username){await this.tg.sendMessage(m.chat.id,text("invalid_username",lang));return}const access=await this.access(uid,true);if(!access.ok){await this.db.logEvent(uid,"free_exhausted",access.kind);await this.buttons(m.chat.id,`${access.note}\n\n<b>${text("subscribe_unlocks",lang)}</b>`,kb([[{text:text("subscribe_btn",lang),callback_data:"sub:choose"}],[siteProfileButton(this.env,username,lang,"limit")]]));return}const [limited,counts]=await Promise.all([this.db.rateLimit(uid),this.db.accountCounts()]);if(limited){await this.tg.sendMessage(m.chat.id,`⏳ ${limited}`);return}if(!counts.alive){await this.alert("Все аккаунты мертвы!");await this.tg.sendMessage(m.chat.id,text("no_accounts",lang));return}await this.buttons(m.chat.id,`🔍 <b>@${esc(username)}</b> — ${text("format",lang)}:${access.note?`\n${access.note}`:""}`,kb([[{text:text("text_btn",lang),callback_data:`text:${username}:0`},{text:text("screens_btn",lang),callback_data:`img:${username}:0`}]])) }
 
  private async callback(cb:CallbackQuery){if(!cb.data||!cb.message)return;const d=cb.data,uid=cb.from.id,cid=cb.message.chat.id;if(!d.startsWith("sub:check:")&&!d.startsWith("don:check:")&&!d.startsWith("set_lang:"))await this.tg.answerCallbackQuery(cb.id).catch(()=>{});if(d.startsWith("set_lang:")){const lang=d.split(":")[1];await this.db.setLang(uid,languages.includes(lang as any)?lang:"en");await this.tg.answerCallbackQuery(cb.id,{text:text("language_set",lang)}).catch(()=>{});await this.tg.deleteMessage(cid,cb.message.message_id).catch(()=>{});const fake:{message_id:number;chat:{id:number};from:any}={message_id:0,chat:{id:cid},from:cb.from};await this.start(fake);return}  if(d==="sub:choose"){
-    const lang=await this.lang(uid);
-    const isEn = lang==="en";
-    const title = isEn ? "Choose a subscription in Telegram Stars. Also works on the linked website." : "Выберите подписку за Telegram Stars. Действует и на привязанном сайте.";
-    const siteUrl = this.env.SITE_URL || "https://threadsviewer.online";
-    const rows = PLANS.map((p) => [
-      {text: `${planDuration(p, isEn ? "en" : "ru")} — ${p.stars} ⭐`, callback_data:`sub:stars:${p.days}`},
-    ]);
-    await this.buttons(cid, title, kb([
-      ...rows,
-      [{text: isEn ? `📄 Terms & Refund Policy` : `📄 Оферта и условия возврата`, url: `${siteUrl}/terms`}],
-    ]));
-    return;
+    return this.subscriptionPlans(uid,cid);
   }
   if(d==="sub:kassa" || d.startsWith("sub:kassa:")){
     const lang = await this.lang(uid);

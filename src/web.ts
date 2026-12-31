@@ -1903,7 +1903,7 @@ function renderNoticeBar(env: Env, lang: Lang, username?: string, isPremium = fa
     `;
   }
   const tgUser = getBotUsername(env);
-  const tgLink = username ? `https://t.me/${tgUser}?start=sub_${username}` : `https://t.me/${tgUser}`;
+  const tgLink = username ? `https://t.me/${tgUser}?start=view_${username.replaceAll(".","-")}` : `https://t.me/${tgUser}`;
   const noticeHighlight = username
     ? (lang === 'en' ? `@${esc(username)} in Telegram:` : `@${esc(username)} в Telegram:`)
     : (lang === 'en' ? 'Telegram Bot:' : 'Телеграм-бот Threads:');
@@ -2573,7 +2573,7 @@ export function renderProfilePage(
             <span class="comment-label">${t.comments}</span>
             <span class="comment-count">${post.replies ? ` (${esc(post.replies)})` : ""}</span>
           </button>
-          <a href="https://t.me/${esc(tgUser)}?start=sub_${esc(cleanUser)}" target="_blank" rel="noopener" class="toolbar-btn" style="margin-left:auto;">
+          <a href="https://t.me/${esc(tgUser)}?start=view_${esc(cleanUser.replaceAll(".","-"))}" target="_blank" rel="noopener" class="toolbar-btn" style="margin-left:auto;">
             ${t.in_bot}
           </a>
         </div>
@@ -2746,21 +2746,28 @@ export function renderProfilePage(
 
       ${env.STORE_ENABLED==="1"?storePanel(cleanUser,lang,env.STORE_LIMITS==="1"):""}
       <div class="profile-actions">
-        <a href="https://t.me/${esc(tgUser)}?start=sub_${esc(cleanUser)}" target="_blank" rel="noopener" class="btn-sharp btn-sharp-tg">
+        <a href="https://t.me/${esc(tgUser)}?start=subscribe" target="_blank" rel="noopener" class="btn-sharp btn-sharp-tg">
           ${t.sub_tg}
         </a>
         <button class="btn-sharp" id="favToggleBtn" onclick="toggleFavorite('${esc(cleanUser)}')">
           <span id="favBtnLabel">[+] ${t.favorite_add}</span>
         </button>
-        <a ${env.STORE_ENABLED==="1"?'style="display:none"':""} href="https://t.me/${esc(tgUser)}?start=track_${esc(cleanUser)}" target="_blank" rel="noopener" class="btn-sharp">
+        <a ${env.STORE_ENABLED==="1"?'style="display:none"':""} href="https://t.me/${esc(tgUser)}?start=track_${esc(cleanUser.replaceAll(".","-"))}" target="_blank" rel="noopener" class="btn-sharp">
           ${t.track_in_bot}
         </a>
-        <button class="btn-sharp" id="shareProfileBtn" onclick="shareProfile()">
+        <button class="btn-sharp" type="button" id="shareProfileBtn" aria-controls="profileSharePanel" aria-expanded="false" onclick="shareProfile()">
           ${t.share_profile}
         </button>
         <a class="btn-sharp btn-share-tg" href="${esc(telegramShareUrl(origin, cleanUser, lang))}" target="_blank" rel="noopener nofollow">
           ${lang === "en" ? "Send in Telegram" : "Отправить в Telegram"}
         </a>
+      </div>
+      <div id="profileSharePanel" hidden style="margin-top:12px">
+        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+          <input id="profileShareLink" readonly aria-label="${lang==="en"?"Profile link":"Ссылка на профиль"}" onclick="this.select()" style="flex:1 1 190px;min-width:0;padding:10px;font:inherit;color:inherit;background:transparent;border:1px solid currentColor">
+          <button type="button" class="btn-sharp" onclick="copyShareUrl(profileShareUrl())">${lang==="en"?"Copy link":"Скопировать ссылку"}</button>
+        </div>
+        <div id="profileShareStatus" role="status" style="font-size:14px;margin-top:6px"></div>
       </div>
     </div>
 
@@ -2778,7 +2785,7 @@ export function renderProfilePage(
       <p id="loadingStatusText">${errorMessage ? t.profile_retry : (lang === 'en' ? 'Fetching profile, posts and media from Threads servers. This may take a few seconds' : 'Запрашиваем профиль, посты и медиа с серверов Threads. Это занимает несколько секунд')}</p>
       <div id="loadingStatusAction" style="${errorMessage ? 'margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;' : 'display:none;margin-top:14px;'}">
         <button class="btn-sharp btn-sharp-primary" onclick="retryFetchProfile()" style="display:inline-block;">${lang === 'en' ? 'Try Again' : 'Попробовать снова'}</button>
-        <a href="https://t.me/${esc(tgUser)}?start=view_${esc(cleanUser)}" target="_blank" rel="noopener" class="btn-sharp" style="display:inline-block;">${lang === 'en' ? 'Open in Telegram' : 'Открыть в Telegram-боте'}</a>
+        <a href="https://t.me/${esc(tgUser)}?start=view_${esc(cleanUser.replaceAll(".","-"))}" target="_blank" rel="noopener" class="btn-sharp" style="display:inline-block;">${lang === 'en' ? 'Open in Telegram' : 'Открыть в Telegram-боте'}</a>
         <a href="/?lang=${lang}" class="btn-sharp" style="display:inline-block;">${lang === 'en' ? 'Back to Home' : 'Вернуться на главную'}</a>
       </div>
     </div>
@@ -2929,32 +2936,45 @@ export function renderProfilePage(
       setTimeout(function() { t.style.display = 'none'; }, 2000);
     }
 
-    // pr104: на телефоне - системное меню «Поделиться» (Telegram, WhatsApp...), на компьютере - копирование ссылки.
-    // В ссылке utm_source=share: в Метрике видно, сколько людей пришло по пересланным ссылкам.
     function profileShareUrl() {
-      var q = new URLSearchParams(window.location.search);
       var out = new URLSearchParams();
-      if (q.get('lang') === 'en') out.set('lang', 'en');
+      if (currentLang === 'en') out.set('lang', 'en');
       out.set('utm_source', 'share');
       return window.location.origin + '/@' + currentUsername + '?' + out.toString();
     }
-    function copyShareUrl(url) {
-      if (navigator.clipboard) {
-        navigator.clipboard.writeText(url).then(function() { showToast('${t.toast_profile_copied}'); }, function() { showToast(url); });
-      } else {
-        showToast(url);
+    async function copyShareUrl(url) {
+      var panel=document.getElementById('profileSharePanel');
+      var field=document.getElementById('profileShareLink');
+      var status=document.getElementById('profileShareStatus');
+      field.value=url;
+      panel.hidden=false;
+      document.getElementById('shareProfileBtn').setAttribute('aria-expanded','true');
+      var copied=false;
+      try {
+        await navigator.clipboard.writeText(url);
+        copied=true;
+      } catch(err) {
+        field.focus();field.select();
+        try { copied=!!document.execCommand('copy'); } catch(ignored) {}
       }
+      status.textContent=copied ? (currentLang==='en'?'Link copied':'Ссылка скопирована') :
+        (currentLang==='en'?'Select and copy the link above.':'Выделите и скопируйте ссылку выше.');
     }
-    function shareProfile() {
-      var url = profileShareUrl();
-      var touch = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
-      if (navigator.share && touch) {
-        navigator.share({ title: document.title, url: url }).catch(function(e) {
-          if (!e || e.name !== 'AbortError') copyShareUrl(url);
-        });
+    async function shareProfile() {
+      var panel=document.getElementById('profileSharePanel');
+      if(!panel.hidden){
+        panel.hidden=true;
+        document.getElementById('shareProfileBtn').setAttribute('aria-expanded','false');
         return;
       }
-      copyShareUrl(url);
+      var url=profileShareUrl();
+      if(typeof navigator.share==='function'){
+        try {
+          await navigator.share({title:'@'+currentUsername+' · Threads Viewer',url:url});
+          return;
+        } catch(e) { if(e && e.name==='AbortError')return; }
+      }
+      await copyShareUrl(url);
     }
 
     function copyPostLink(idx, identifier) {
@@ -3409,7 +3429,7 @@ export function renderProfilePage(
               '<span class="comment-label">${t.comments}</span>' +
               '<span class="comment-count">' + (post.replies ? ' (' + escHtml(post.replies) + ')' : '') + '</span>' +
             '</button>' +
-            '<a href="https://t.me/${esc(tgUser)}?start=sub_' + escHtml(currentUsername) + '" target="_blank" rel="noopener" class="toolbar-btn" style="margin-left:auto;">${t.in_bot}</a>' +
+            '<a href="https://t.me/${esc(tgUser)}?start=view_' + escHtml(currentUsername.replaceAll(".","-")) + '" target="_blank" rel="noopener" class="toolbar-btn" style="margin-left:auto;">${t.in_bot}</a>' +
           '</div>' +
           '<div class="comments-box" id="comments-' + idx + '" data-code="' + escHtml(postCodeClient(post)) + '" data-replies="' + replyCountClient(post.replies) + '"></div>' +
         '</article>';
