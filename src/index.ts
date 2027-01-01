@@ -1104,8 +1104,10 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
 
         const freeWeb=await freeWebRequest(request,env,isAdmin||morePremium,username);
         const moreMode=await browserMode(env,freeWeb);
-        if(moreMode==="blocked")return budgetResponse();
-        if(moreMode==="economy"&&Math.max(have,basePosts.length)>=10)return budgetResponse("more");
+        if(moreMode==="blocked"||(moreMode==="economy"&&Math.max(have,basePosts.length)>=10)){
+          if(!isAdmin)ctx.waitUntil(trackScrape(env,"more","web_budget",0,Date.now()-reqStart).catch(()=>{}));
+          return budgetResponse(moreMode==="blocked"?"daily":"more");
+        }
         const target = profileFetchTarget(have, basePosts.length, limitedProfiles.has(request), MORE_POSTS_STEP, MORE_POSTS_MAX, limitedProfiles.get(request));
         const flightKey = `${username}#more${target}:${freeWeb}`;
         if (inFlightProfileFetches.has(flightKey)) markJoined(request, env.EXPERIMENT_REQUEST_METRICS === "1");
@@ -1503,10 +1505,14 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           language: request.headers.get("accept-language") || "" });
         const flights = postCode && env.COMMENTS_SINGLEFLIGHT === "1" ? commentsFlightsFor(env) : null;
         const commentMode=await browserMode(env,freeWeb);
-        if(commentMode==="blocked")return budgetResponse();
+        const commentLimit=(reason="daily")=>{
+          if(!isAuthAdmin)ctx.waitUntil(trackScrape(env,"comments","web_budget",0,Date.now()-reqStart).catch(()=>{}));
+          return budgetResponse(reason);
+        };
+        if(commentMode==="blocked")return commentLimit();
         const day=moscowDay(Date.now());
         const quota=commentMode==="economy" ? "eco:"+day+":"+await visitorId(request,env,day) : "";
-        if(quota && !await db.tryLock(quota,"web_eco_comments",86400000))return budgetResponse("comments");
+        if(quota && !await db.tryLock(quota,"web_eco_comments",86400000))return commentLimit("comments");
         const joinedFlight = !!flights?.has(flightKey);
         if (joinedFlight) markJoined(request, env.EXPERIMENT_REQUEST_METRICS === "1");
         const collect=async()=>postCode
@@ -1518,7 +1524,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         } finally {
           if(quota && !fetched?.data?.length)await db.clearState(quota,"web_eco_comments").catch(()=>{});
         }
-        if(fetched.status==="web_budget")return budgetResponse();
+        if(fetched.status==="web_budget")return commentLimit();
         // Счётчик самого поста со страницы поста точнее числа из ленты (pr101: у цитат было «0 из ~71»)
         const realExpected = typeof (fetched as { expected?: number }).expected === "number" ? (fetched as { expected?: number }).expected as number : expectedReplies;
         // «Счётчик показывает ответы, а собрали 0» - отдельный статус, чтобы видеть это в админке

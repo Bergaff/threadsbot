@@ -385,7 +385,7 @@ it("counts access restrictions separately from scraper failures",async()=>{
   ]);
   const t=await new Database(env).siteTruth();
   expect(t.scrape.profile).toMatchObject({restricted:1,failed:0});
-  expect(t.scrape.comments).toMatchObject({restricted:1,failed:1});
+  expect(t.scrape.comments).toMatchObject({restricted:1,incomplete:1,failed:0});
   expect(renderScrapeErrors(t)).toContain("Threads ограничил доступ к ответам");
 });
 
@@ -441,4 +441,18 @@ describe("экономия Browser Run для сайта",()=>{
     expect(await (await get(env,"comments/test/1?code=THREAD456")).json()).toMatchObject({status:"web_budget",reason:"comments"});
     expect(threadsMock.fetchCommentsByCode).toHaveBeenCalledTimes(1);
   });
+});
+
+it("reports the 1 January sample without treating manual loads or budget limits as incidents",async()=>{
+ const entries=(status:string,n:number)=>Array.from({length:n},()=>({k:"profile|"+status+"|0|120",ts:new Date().toISOString()}));
+ const {env}=makeEnv([...entries("web_manual",463),...entries("web_budget",27),...entries("ok",1636),
+   ...entries("user_not_found",62),...entries("service_error",5)]);
+ const truth=await new Database(env).siteTruth();
+ expect(truth.scrape.profile).toMatchObject({total:2193,manual:463,budget:27,failed:5});
+ expect(truth.scrapeErrorGroups.map(g=>g.status)).not.toContain("web_manual");
+ expect(truth.scrapeErrors.some(g=>g.status==="web_budget")).toBe(false);
+ const {outcomeText,failureLevel}=await import("../src/economyReport");
+ expect(outcomeText(truth.scrape.profile)).toContain("5 (0,23%)");
+ expect(failureLevel(truth.scrape.profile)).toBe("ok");
+ expect([3,4,10,11].map(failed=>failureLevel({total:100,failed}))).toEqual(["ok","warn","warn","fail"]);
 });

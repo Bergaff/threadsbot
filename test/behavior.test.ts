@@ -79,3 +79,19 @@ it("embeds valid analytics on both public pages and keeps store data out of sess
  }
  expect(metrikaTag("123456")).toContain("webvisor:false");
 });
+
+it("measures manual outcomes per page, counts people once and excludes open tabs from savings",async()=>{
+ const {env,send}=fixture();
+ const {manualStats,economyText}=await import("../src/economyReport");
+ const page=async(keys:string[],state:string,posts=0,depth=0)=>send({
+   page:crypto.randomUUID(),events:keys.map((k,i)=>[i,k]),state,posts,depth});
+ await page(["manual","load","browser","away"],"browser",10,2);
+ await page(["manual","load","http"],"http",5);
+ await page(["manual","load","budget","away"],"budget");
+ await page(["manual","away"],"manual");
+ await page(["manual"],"manual");
+ await page(["budget"],"budget");
+ const m=await manualStats(env.DB,0);
+ expect(m).toMatchObject({prompts:5,people:1,clicks:3,clickers:1,loaded:2,seen:1,readers:1,exits:2,skipped:1,afterClick:1,blocked:1});
+ expect(economyText(m,[{purpose:"profile",launches:10,seconds:120}])).toContain("0,2 мин");
+});

@@ -1,3 +1,4 @@
+import {outcomeText,failureLevel} from "./economyReport";
 import {behaviorAdmin} from "./behavior";
 import {usageReport,renderUsageReport} from "./usageMetrics";
 import {storeAdmin} from "./storeAdmin";
@@ -1146,7 +1147,7 @@ export function renderDiagSection(r: DiagReport | null, history: DiagHistoryItem
   const rows = r ? r.checks.map((c) => `
     <tr>
       <td style="white-space:nowrap;">${icon[c.status] || ""} ${esc(c.name)}</td>
-      <td style="color:${color[c.status] || "#ccc"};word-break:break-word;">${esc(c.detail)}</td>
+      <td style="color:${color[c.status] || "#ccc"};word-break:break-word;white-space:pre-line;">${esc(c.detail)}</td>
       <td style="text-align:right;white-space:nowrap;color:#888;">${c.ms ? fmtMs(c.ms) : "-"}</td>
     </tr>`).join("") : "";
   const hist = history.slice(0, 14).map((h) =>
@@ -1198,7 +1199,7 @@ export function renderScrapeErrors(t: Pick<SiteTruth, "scrapeErrors" | "scrapeEr
     try { return new Date(iso).toLocaleString("ru-RU", { timeZone: "Europe/Moscow", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }); } catch { return iso; }
   };
   const label = (s: string) => SCRAPE_STATUS_LABEL[s] || s;
-  const color = (s: string) => (s === "user_not_found" || s === "post_not_found" || s === "access_restricted" || s === "replies_unavailable" ? "var(--restricted)" : s === "browser_busy" ? "var(--warning)" : "var(--failure)");
+  const color = (s: string) => (s === "user_not_found" || s === "post_not_found" || s === "access_restricted" || s === "replies_unavailable" ? "var(--restricted)" : ["browser_busy","partial","empty_but_replies","no_posts"].includes(s) ? "var(--warning)" : "var(--failure)");
   const details = (error?:string) => {
     if (!error) return "";
     const text=esc(error);
@@ -1342,11 +1343,11 @@ function renderTruthSections(env: Env, t: SiteTruth, analytics: any, retention: 
     <section class="admin-card">
       <div class="admin-card-title">Скрапер Threads за 24ч: сколько работает и как часто ошибается</div>
       <div class="stats-grid">
-        ${statBox("Первая загрузка профиля", `${scr.total}`, `успешно ${scr.ok} (${pct(scr.ok, scr.total)}), не найдено ${scr.notFound}, ограничений ${scr.restricted || 0}, ошибок ${scr.failed}`, scr.failed > scr.ok ? "#f87171" : "")}
+        ${statBox("Первая загрузка профиля", `${scr.total}`, `${outcomeText(scr)}`, failureLevel(scr)==="fail"?"var(--failure)":failureLevel(scr)==="warn"?"var(--warning)":"")}
         ${statBox("Ожидание человека (медиана)", fmtMs(scr.ms.median, scr.ms.count), `p95: ${fmtMs(scr.ms.p95, scr.ms.count)}, макс: ${fmtMs(scr.ms.max, scr.ms.count)}`)}
         ${statBox("Постов за загрузку (в среднем)", scr.ok ? (scr.posts / scr.ok).toFixed(1) : "-", "цель - 20")}
-        ${statBox("«Загрузить ещё» (без серверного кэша)", `${more.total}`, `успешно ${more.ok}, ограничений ${more.restricted || 0}, ошибок ${more.failed}; медиана ${fmtMs(more.ms.median, more.ms.count)}`)}
-        ${statBox("Комментарии через браузер", `${cmt.total}`, `успешно ${cmt.ok}, ограничений ${cmt.restricted || 0}, ошибок ${cmt.failed}, не найдено ${cmt.notFound}; медиана ${fmtMs(cmt.ms.median, cmt.ms.count)}`, cmt.failed > cmt.ok ? "#f87171" : "")}
+        ${statBox("«Загрузить ещё» (без серверного кэша)", `${more.total}`, `${outcomeText(more)} · медиана ${fmtMs(more.ms.median, more.ms.count)}`, failureLevel(more)==="fail"?"var(--failure)":failureLevel(more)==="warn"?"var(--warning)":"")}
+        ${statBox("Комментарии через браузер", `${cmt.total}`, `${outcomeText(cmt)} · медиана ${fmtMs(cmt.ms.median, cmt.ms.count)}`, failureLevel(cmt)==="fail"?"var(--failure)":failureLevel(cmt)==="warn"?"var(--warning)":"")}
       </div>
       ${renderScrapeErrors(t)}
       <div style="font-size:0.74rem;color:#777;margin-top:6px;line-height:1.5;">

@@ -647,9 +647,12 @@ export class Database {
       if (status === "ok") { b.ok++; b.posts += Number(posts) || 0; }
       else if (status === "user_not_found" || status === "post_not_found") b.notFound++;
       else if (status === "access_restricted" || status === "replies_unavailable") b.restricted = (b.restricted || 0) + 1;
+      else if (status === "web_manual") b.manual = (b.manual || 0) + 1;
+      else if (status === "web_budget") b.budget = (b.budget || 0) + 1;
+      else if (status === "partial" || status === "empty_but_replies" || status === "no_posts") b.incomplete = (b.incomplete || 0) + 1;
       else b.failed++;
       (scrapeMs[kind] ||= []).push(Number(ms) || 0);
-      if (status !== "ok") {
+      if (status !== "ok" && status !== "web_manual" && status !== "web_budget") {
         const ts = String(r.ts || "");
         if (out.scrapeErrors.length < 40) out.scrapeErrors.push({ ts, kind, status, target, error, ms: Number(ms) || 0 });
         // Группируем по виду ошибки; цифры и имена аккаунтов в тексте не должны дробить группы
@@ -1128,7 +1131,7 @@ function dist(sorted: number[]): Dist {
   return { count: sorted.length, median: percentile(sorted, 50), p95: percentile(sorted, 95), max: sorted[sorted.length - 1] };
 }
 export interface DailyTruth { day: string; tgRequests: number; tgUsers: number; pv: number; uv: number; js: number; robots: number; legacyWeb: number }
-export interface ScrapeBucket { total: number; ok: number; notFound: number; restricted?: number; failed: number; posts: number; ms: Dist }
+export interface ScrapeBucket { total: number; ok: number; notFound: number; restricted?: number; manual?: number; budget?: number; incomplete?: number; failed: number; posts: number; ms: Dist }
 export interface SiteTruth {
   pv: { home: number; profile: number; post: number; total: number };
   uv24h: number;

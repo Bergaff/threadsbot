@@ -1,0 +1,57 @@
+import type {ScrapeBucket} from "./db";
+
+export type Counts=Pick<ScrapeBucket,"total"|"ok"|"failed"|"notFound"|"manual"|"budget"|"restricted"|"incomplete">;
+export function failureLevel(b:Pick<Counts,"total"|"failed">){
+  if(!b.total)return "skip";
+  return b.failed*100>b.total*10?"fail":b.failed*100>b.total*3?"warn":"ok";
+}
+export function outcomeText(b:Counts){
+  const n=b.total?(100*b.failed/b.total).toFixed(2).replace(".",","):"0";
+  return [`успешно ${b.ok} из ${b.total}`,b.manual&&`предложена кнопка ${b.manual}`,
+    b.budget&&`лимит ${b.budget}`,b.notFound&&`не найдено ${b.notFound}`,
+    b.restricted&&`доступ ограничен ${b.restricted}`,b.incomplete&&`неполные данные ${b.incomplete}`,
+    `технических сбоев ${b.failed} (${n}%)`].filter(Boolean).join(", ");
+}
+
+// All steps belong to the same page. One person may have multiple attempts.
+// Do not infer a departure just from a missing click or a periodic snapshot.
+export async function manualStats(db:D1Database,since:number){
+  return db.prepare(`WITH prompts AS (
+    SELECT visitor,posts,depth,state,events,instr(events,'"manual"') prompt,
+           instr(events,'"load"') clicked
+    FROM behavior_pages WHERE started>=? AND author!='' AND instr(events,'"manual"')>0
+  ), steps AS (
+    SELECT *,clicked>prompt tapped,
+      clicked>prompt AND posts>0 AND state IN ('cache','http','browser') delivered,
+      events LIKE '%"away"]]' AND posts=0 away
+    FROM prompts
+  )
+  SELECT count(*) prompts,count(distinct visitor) people,
+    count(case when tapped then 1 end) clicks,
+    count(distinct case when tapped then visitor end) clickers,
+    count(case when delivered then 1 end) loaded,
+    count(case when delivered AND depth>0 then 1 end) seen,
+    count(distinct case when delivered AND depth>0 then visitor end) readers,
+    count(case when away then 1 end) exits,
+    count(case when away AND NOT tapped then 1 end) skipped,
+    count(case when away AND tapped then 1 end) afterClick,
+    count(case when tapped AND state='budget' then 1 end) blocked
+    FROM steps`).bind(since).first<Record<string,number>>();
+}
+
+export function economyText(m:Record<string,number>|null,usage?:Array<{purpose:string;seconds:number;launches:number}>|null){
+  if(!m)return "Нет данных о действиях на сайте.";
+  if(!m.prompts)return "В отслеживаемых просмотрах кнопка загрузки не появлялась.";
+  const profile=usage?.find(x=>x.purpose==="profile"&&x.launches>0&&x.seconds>0);
+  const rate=(100*m.clicks/m.prompts).toFixed(1).replace(".",",");
+  const lines=[
+    `Посетители · видели кнопку ${m.people}, нажали ${m.clickers}, увидели посты ${m.readers}.`,
+    `Страницы · предложено ${m.prompts}, нажали ${m.clicks} (${rate}%), загрузились посты ${m.loaded}, просмотрены ${m.seen}. После клика достигли лимита ${m.blocked}.`,
+    `Закрыли или свернули без постов ${m.exits} · до клика ${m.skipped}, после ${m.afterClick}.`
+  ];
+  if(profile){
+    const average=profile.seconds/profile.launches;
+    lines.push(`Возможная экономия ≈ ${(m.skipped*average/60).toFixed(1).replace(".",",")} мин, если бы на каждую страницу без клика пришлась одна сессия профиля (в среднем ${average.toFixed(1)} с).`);
+  }else lines.push("Недостаточно данных о длительности сессий для оценки экономии.");
+  return lines.join("\n");
+}

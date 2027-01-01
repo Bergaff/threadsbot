@@ -1,3 +1,5 @@
+import {manualStats,economyText} from "./economyReport";
+import {Database} from "./db";
 import schema from "../migrations/0015_behavior.sql";
 import type {Env} from "./config";
 import {classifyTraffic,parseDevice} from "./analytics";
@@ -5,7 +7,7 @@ import {account} from "./store";
 import {realOwner} from "./storeFunnel";
 
 const labels:Record<string,string>={
- comments_budget:"Лимит комментариев",more_budget:"Лимит продолжения",home:"Главная",loading:"Загрузка",cache:"Кэш / готовая страница",http:"HTTP",browser:"Browser Run",
+ comments_budget:"Лимит комментариев",more_budget:"Лимит продолжения",away:"Закрыли или свернули",home:"Главная",loading:"Загрузка",cache:"Кэш / готовая страница",http:"HTTP",browser:"Browser Run",
  manual:"Предложена загрузка",load:"Нажали загрузить",budget:"Лимит браузера",error:"Ошибка",
  private:"Закрытый профиль",missing:"Не найден",search:"Поиск",more:"Читать дальше",
  thread:"Открыть ветку",comments:"Показ комментариев",image:"Фото",video:"Видео",
@@ -59,9 +61,11 @@ async function overview(db:D1Database,since:number){
  count(case when events like '%"leave"%' then 1 end) lost
  FROM behavior_pages WHERE started>=?`).bind(since).first<Record<string,number>>());
 }
-export async function behaviorSummary(db:D1Database){
- const r=await overview(db,Date.now()-day);
- return r?.pages?`Поведение за 24 ч · ${r.people} посетителей · ${r.profiles} просмотров профилей\nВидели 5+ карточек · ${r.five}, 15+ · ${r.deep}\nУшли при загрузке · ${r.lost}, лимит · ${r.budget}\nНажали «Подписаться» · ${r.subs}, оплату · ${r.pay} (по страницам)`:"";
+export async function behaviorSummary(db:D1Database,usage?:Parameters<typeof economyText>[1]){
+ const since=Date.now()-day;
+ const r=await overview(db,since);
+ const m=await manualStats(db,since).catch(()=>null);
+ return r?.pages?`Поведение за 24 ч · ${r.people} посетителей · ${r.profiles} просмотров профилей\nВидели 5+ карточек · ${r.five}, 15+ · ${r.deep}\nУшли при загрузке · ${r.lost}, лимит · ${r.budget}\nНажали «Подписаться» · ${r.subs}, оплату · ${r.pay} (по страницам)\n${economyText(m,usage)}`:"";
 }
 type Row=Record<string,unknown>;
 function esc(v:unknown){return String(v??"—").replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;")}
@@ -75,6 +79,8 @@ export async function behaviorAdmin(req:Request,env:Env){
  const days=[1,7,14].find(n=>String(n)===params.get("days"))||1, now=Date.now(),since=now-days*day;
  const rows=async(sql:string,...args:(string|number)[])=>(await db.prepare(sql).bind(...args).all<Row>()).results;
  const r=(await overview(db,since))!;
+ const m=await manualStats(db,since);
+ const usage=days===1?await new Database(env).browserBreakdown24h().catch(()=>null):null;
  const depth=await rows(`WITH levels(n) AS (VALUES(3),(5),(10),(15),(30))
  SELECT n AS Карточек,count(case when posts>=n then 1 end) AS Доступно,
  count(case when depth>=n then 1 end) AS Увидели FROM levels LEFT JOIN behavior_pages ON started>=? AND author!='' GROUP BY n`,since);
@@ -135,6 +141,8 @@ export async function behaviorAdmin(req:Request,env:Env){
  <a href="?days=1">24 часа</a><a href="?days=7">7 дней</a><a href="?days=14">14 дней</a>
  <section><strong>${r.people} посетителей · ${r.pages} страниц · ${r.profiles} просмотров профилей</strong><br>
  Уход при загрузке · ${r.lost} страниц. Лимит браузера · ${r.budget}.</section>
+ <section><h2>Ручная загрузка</h2><p style="white-space:pre-line">${esc(economyText(m,usage))}</p>
+ Учитываются страницы с доступной аналитикой. Сворачивание вкладки может быть временным. Данные об уходах появятся после обновления страниц. Оценка минут доступна за 24 часа.</section>
  ${table("Глубина просмотра профиля",depth)}
  Видимость минимум 10% карточки в течение секунды. Считаем страницы, где было доступно или просмотрено хотя бы столько карточек.
  ${table("Активное время на странице",duration)}Учитываем видимую вкладку до минуты после последнего действия.

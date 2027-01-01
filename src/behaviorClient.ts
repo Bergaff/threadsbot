@@ -35,13 +35,16 @@ export const behaviorClient = String.raw`
    var data={visitor:visitor,page:page,source:source,lang:document.documentElement.lang,
     author:feed?location.pathname.split('/@')[1]||'':'',seconds:Math.floor(elapsed/1000),
     depth:seen.size,posts:cards().length,state:state,events:events};
-   var key=JSON.stringify(data);
+   var key=JSON.stringify(data)+(from===null?'hidden':'');
    if(previous===key||seq>=120)return;
+   if(from===null&&events.some(function(e){return e[1]==='manual'})&&events.length<64){
+     data.events=events.concat([[data.seconds,'away']]);
+   }
    data.seq=++seq;
    try{if(navigator.sendBeacon('/api/behavior',JSON.stringify(data)))previous=key}catch(ignore){}
  }
  function hide(){if(from===null)return;if(state==="loading")record("leave");tick();from=null;pending.forEach(clearTimeout);pending.clear();flush()}
- function resume(){if(from===null){from=performance.now();last=Date.now();observe()}}
+ function resume(){if(from===null){from=performance.now();last=Date.now();observe();if(events.some(function(e){return e[1]==="manual"}))flush()}}
  addEventListener('pagehide',hide);
  addEventListener('pageshow',function(){if(!document.hidden)resume()});
  document.addEventListener('visibilitychange',function(){if(document.hidden)hide();else resume()});

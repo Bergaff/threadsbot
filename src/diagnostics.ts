@@ -1,3 +1,4 @@
+import {economyText,manualStats,outcomeText,failureLevel,type Counts} from "./economyReport";
 /**
  * Ежедневная самодиагностика основных функций (с pr74).
  *
@@ -25,7 +26,7 @@ export interface DiagReport {
   checks: DiagCheck[];
   /** Ошибки живых пользователей за 24ч (из боевой статистики) */
   users24h: {
-    byKind: Record<string, { total: number; ok: number; failed: number; notFound: number }>;
+    byKind: Record<string, Counts>;
     top: Array<{ kind: string; status: string; error: string; count: number }>;
   };
 }
@@ -63,10 +64,11 @@ const sec = (ms: number) => `${(ms / 1000).toFixed(1)} с`;
 export function summarizeUsers(t: Pick<SiteTruth, "scrape" | "scrapeErrorGroups">): DiagReport["users24h"] {
   const byKind: DiagReport["users24h"]["byKind"] = {};
   for (const [k, b] of Object.entries(t.scrape || {})) {
-    byKind[k] = { total: b.total, ok: b.ok, failed: b.failed, notFound: b.notFound };
+    const {total,ok,failed,notFound,restricted,manual,budget,incomplete}=b;
+    byKind[k] = {total,ok,failed,notFound,restricted,manual,budget,incomplete};
   }
   const top = (t.scrapeErrorGroups || [])
-    .filter((g) => g.status !== "user_not_found" && g.status !== "post_not_found" && g.status !== "access_restricted" && g.status !== "replies_unavailable")
+    .filter((g) => !["web_manual","web_budget","partial","empty_but_replies","no_posts"].includes(g.status) && g.status !== "user_not_found" && g.status !== "post_not_found" && g.status !== "access_restricted" && g.status !== "replies_unavailable")
     .slice(0, 5)
     .map((g) => ({ kind: g.kind, status: g.status, error: g.error, count: g.count }));
   return { byKind, top };
@@ -165,13 +167,18 @@ export async function runDiagnostics(env: Env, trigger: "cron" | "manual" = "cro
     for (const k of ["profile", "more", "comments"]) {
       const b = users24h.byKind[k];
       if (!b || !b.total) continue;
-      parts.push(`${KIND[k]}: успешно ${b.ok} из ${b.total}${b.failed ? `, сбоев ${b.failed}` : ""}`);
-      if (b.total >= 3 && b.failed / b.total > 0.5) worst = "fail";
-      else if (b.failed > 0 && worst === "ok") worst = "warn";
+      const level=failureLevel(b);
+      parts.push(`${ICON[level]} ${KIND[k]} · ${outcomeText(b)}`);
+      if (level==="fail" || (level==="warn" && worst==="ok")) worst=level;
     }
-    add({ id: "users", name: "Запросы людей за 24ч", status: parts.length ? worst : "skip", ms: 0, detail: parts.join("; ") || "браузерных запросов людей не было" });
+    add({ id: "users", name: "Запросы людей за 24ч", status: parts.length ? worst : "skip", ms: 0, detail: parts.join("\n") || "Нет данных о загрузках" });
   }
 
+  const [manual,usage]=await Promise.all([
+    manualStats(env.DB,Date.now()-86400000).catch(()=>null),
+    db.browserBreakdown24h().catch(()=>null)
+  ]);
+  add({id:"economy",name:"Ручная загрузка за 24ч · по данным браузеров",status:manual?"ok":"skip",ms:0,detail:economyText(manual,usage)});
   const report: DiagReport = {
     at: new Date().toISOString(),
     trigger,
@@ -222,15 +229,19 @@ function escHtml(v: unknown): string {
 export function formatDiagTelegram(r: DiagReport, siteUrl = "https://threadsviewer.online"): string {
   const when = new Date(r.at).toLocaleString("ru-RU", { timeZone: "Europe/Moscow", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
   const lines = [`🩺 <b>Ежедневная диагностика</b> · ${when} МСК`, r.ok ? "Всё основное работает." : "<b>Есть проблемы - см. ❌</b>", ""];
-  for (const c of r.checks) lines.push(`${ICON[c.status]} <b>${escHtml(c.name)}</b>: ${escHtml(c.detail)}`);
+  for (const c of r.checks) {
+    const sep=c.id==="users"||c.id==="economy"?"\n":": ";
+    lines.push(`${ICON[c.status]} <b>${escHtml(c.name)}</b>${sep}${escHtml(c.detail)}`);
+  }
   if (r.users24h.top.length) {
-    lines.push("", "<b>Ошибки у людей за 24ч:</b>");
+    lines.push("", "<b>Технические сбои за 24ч</b>");
     for (const g of r.users24h.top) {
-      lines.push(`• ${escHtml(KIND[g.kind] || g.kind)} - ${escHtml(STATUS_RU[g.status] || g.status)} ×${g.count}${g.error ? `: <i>${escHtml(g.error.slice(0, 420))}</i>` : ""}`);
+      lines.push(`• ${escHtml(KIND[g.kind] || g.kind)} - ${escHtml(STATUS_RU[g.status] || g.status)} ×${g.count}${g.error ? `: <i>${escHtml(g.error.slice(0, 140))}</i>` : ""}`);
     }
   }
-  lines.push("", `Подробно: ${siteUrl}/admin#diag`);
-  return lines.join("\n").slice(0, 3900);
+  const link=escHtml(siteUrl)+"/admin#diag";
+  while(lines.length && lines.join("\n").length+link.length>3860)lines.pop();
+  return [...lines,"",link].join("\n");
 }
 
 export async function sendDiagToAdmins(env: Env, r: DiagReport): Promise<void> {
