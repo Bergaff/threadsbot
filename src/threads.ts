@@ -1,4 +1,5 @@
-import {browserMode,BudgetReached,reserveBrowser,settleBrowser} from "./browserBudget";
+import {COMMERCE_POLICY} from "./commerceCatalog";
+import {browserMode,claimEconomyMore,economyMoreUsed,BudgetReached,reserveBrowser,settleBrowser} from "./browserBudget";
 import { isProfileContent } from "./profileContent";
 import { CommentDeadlineError, beforeCommentDeadline, commentDeadlineMs } from "./commentDeadline";
 import { waitForCommentTarget } from "./commentWait";
@@ -203,7 +204,8 @@ function isBrowserRateLimit(error: unknown) {
   return value.includes("429") || /rate limit|too many requests|no browser available|unable to create new browser|reading 'accept'/i.test(value);
 }
 
-async function openBrowser(env: Env, account: Account, purpose: BrowserPurpose, signal?: AbortSignal, free=false): Promise<Opened> {
+class MoreAlreadyUsed extends BudgetReached {}
+async function openBrowser(env: Env, account: Account, purpose: BrowserPurpose, signal?: AbortSignal, free=false, economyAuthor?:string): Promise<Opened> {
   for (let attempt = 0; attempt < 2; attempt++) {
     if (signal?.aborted) throw new CommentDeadlineError();
     await waitForBrowserSlot(env);
@@ -214,6 +216,8 @@ async function openBrowser(env: Env, account: Account, purpose: BrowserPurpose, 
     try {
       const { launch } = await import("@cloudflare/playwright");
       if(signal?.aborted)throw new CommentDeadlineError();
+      // Charge the author slot only after global budget reservation and browser setup.
+      if(economyAuthor && !await claimEconomyMore(env,economyAuthor))throw new MoreAlreadyUsed();
       await logBrowser(env,"browser_launch",purpose);
       browser = await launch(env.BROWSER);
       startedAt = Date.now();
@@ -236,12 +240,13 @@ async function openBrowser(env: Env, account: Account, purpose: BrowserPurpose, 
       if (browser) await browser.close().catch(() => { closeResult = "error"; });
       const elapsed=startedAt ? Date.now()-startedAt : 0;
       await settleBrowser(env,reservation,elapsed);
+      if(error instanceof MoreAlreadyUsed)throw error;
       if(browser)await recordDuration(env,purpose,elapsed/1000);
       await logBrowserLifecycle(env, { purpose, outcome: browser ? "init_error" : "launch_error", launchAttempt: attempt + 1,
         seconds: elapsed/1000, reason: isBrowserRateLimit(error) ? "rate_limit" : "other", close: closeResult });
       if (!isBrowserRateLimit(error)) throw error;
       await logBrowser(env, "browser_429");
-      if (attempt === 1) throw new BrowserBusyError("Cloudflare Browser Run занят (лимит одновременных браузеров)");
+      if (economyAuthor || attempt === 1) throw new BrowserBusyError("Cloudflare Browser Run занят (лимит одновременных браузеров)");
       // Браузеры заняты другими запросами - ждём дольше, чем при обычном лимите запусков
       await sleep(/no browser available|unable to create/i.test(String((error as any)?.message || error)) ? 6_000 : FREE_BROWSER_INTERVAL_MS);
     }
@@ -1800,29 +1805,57 @@ async function tryHttpFirst(env: Env, username: string, amount: number, minPosts
   return { data: null, pub: pub.exists === true ? pub : undefined };
 }
 
+export function economyMoreTarget(have:number,requested:number){
+  return Math.min(have+10,requested,COMMERCE_POLICY.freePosts);
+}
+
 export async function fetchProfileWithPosts(
   env: Env,
   username: string,
   amount = 20,
-  opts: { manual?:boolean; freeWeb?:boolean; paginationBase?: Post[]; browserOnly?: boolean; browserPurpose?: BrowserPurpose; webFirstScreen?: boolean; onHttpFirst?: (observation:HttpFirstObservation)=>void } = {}
-): Promise<{ data: ProfileData | null; status: ThreadsStatus; account?: string; error?: string }> {
+  opts: { manual?:boolean; freeWeb?:boolean; paginationBase?: Post[]; paginationHave?:number; browserOnly?: boolean; browserPurpose?: BrowserPurpose; webFirstScreen?: boolean; onHttpFirst?: (observation:HttpFirstObservation)=>void } = {}
+): Promise<{ data: ProfileData | null; status: ThreadsStatus; account?: string; error?: string; moreLimit?:number; budgetReason?:"more" }> {
   const tried: string[] = [];
   const state = await newVerdictState(env);
 
   // СНАЧАЛА БЕЗ БРАУЗЕРА (pr105). Публичная страница профиля отдаёт ленту автора готовым JSON
   // примерно за секунду. Если постов достаточно - браузер (платные часы Browser Run) не запускаем,
   // а посетитель получает ответ быстрее. Иначе - обычный путь через аккаунты, как раньше.
-  const httpFirst = opts.browserOnly ? { data: null } as { data: null; pub?: PublicProfileResult } : await tryHttpFirst(env, username, amount, opts.webFirstScreen && amount === 20 ? webHttpFirstMinimum(env.WEB_HTTP_FIRST_MIN_POSTS) : HTTP_FIRST_MIN_POSTS, opts.onHttpFirst);
-  if (httpFirst.data) return { data: httpFirst.data, status: "ok", account: "public-http" };
+  const freeMore=!!opts.freeWeb && opts.browserPurpose==="more";
+  const base=opts.paginationBase||[];
+  const have=Math.max(base.length,opts.paginationHave||0);
+  // Public HTML contains only the head of the feed. A successful response is
+  // useful only if it extends the actual list beyond the reader's offset.
+  if(freeMore && have<COMMERCE_POLICY.freePosts && !opts.browserOnly && httpFirstEnabled(env)){
+    const pub=await fetchPublicProfile(username,{fast:true}).catch(()=>null);
+    if(pub?.exists && pub.profile){
+      state.httpCheck=pub;
+      const posts=(pub.feedPosts||[]).filter(p=>(!p.author||p.author.toLowerCase().replace(/^@/,"")===username)&&isProfileContent(p));
+      if(mergePostLists(base,posts).length>have){
+        return {status:"ok",account:"public-http",moreLimit:COMMERCE_POLICY.freePosts,
+          data:{profile:pub.profile,posts,source:"http"}};
+      }
+    }
+  }
+  const httpFirst = opts.browserOnly || freeMore ? { data: null } as { data: null; pub?: PublicProfileResult } : await tryHttpFirst(env, username, amount, opts.webFirstScreen && amount === 20 ? webHttpFirstMinimum(env.WEB_HTTP_FIRST_MIN_POSTS) : HTTP_FIRST_MIN_POSTS, opts.onHttpFirst);
+  if (httpFirst.data) {
+    // Keep the entire free preview in cache, including cards beyond the first 20.
+    if(opts.freeWeb && opts.webFirstScreen && httpFirst.pub?.feedPosts)
+      httpFirst.data.posts=httpFirst.pub.feedPosts.slice(0,COMMERCE_POLICY.freePosts);
+    return { data: httpFirst.data, status: "ok", account: "public-http" };
+  }
   if (httpFirst.pub) state.httpCheck = httpFirst.pub;
   const mode=await browserMode(env,!!opts.freeWeb);
   if(mode==="blocked")return {data:null,status:"web_budget"};
   if(mode==="economy"){
     if(opts.webFirstScreen&&!opts.manual)return {data:null,status:"web_manual"};
-    if((opts.paginationBase?.length||0)>=10)return {data:null,status:"web_budget"};
-    amount=Math.min(amount,10);
+    if(freeMore){
+      amount=economyMoreTarget(have,amount);
+      if(amount<=have || await economyMoreUsed(env,username))return {data:null,status:"web_budget",budgetReason:"more"};
+    }else amount=Math.min(amount,10);
   }
 
+  if(freeMore&&!env.BROWSER)return {data:null,status:"service_error"};
   while (true) {
     if(mode==="economy"&&tried.length)return {data:null,status:"service_error"};
     const account = await chooseAccount(env, tried);
@@ -1875,7 +1908,7 @@ export async function fetchProfileWithPosts(
     let opened: Opened | undefined;
     try {
       await logSystem(env, "info", "scraper", `Запуск сбора @${username} через аккаунт [${account.name}]`);
-      opened = await openBrowser(env, account, opts.browserPurpose || "profile",undefined,opts.freeWeb);
+      opened = await openBrowser(env, account, opts.browserPurpose || "profile",undefined,opts.freeWeb,mode==="economy"&&freeMore?username:undefined);
 
       const capturedVideos: string[] = [];
       opened.page.on("response", (resp) => {
@@ -1919,8 +1952,10 @@ export async function fetchProfileWithPosts(
       }
       await markSuccess(env, account.name, posts.length, updated || undefined);
       await logSystem(env, "info", "scraper", `Успешно загружен профиль @${username}: ${posts.length} постов через [${account.name}] (цель ${amount}; из сети ${feed.posts.length}, JSON-ответов ${feed.responses}, has_next_page=${feed.hasNextPage === null ? "нет данных" : feed.hasNextPage}; ${replaySummary(feed.template, feed.replay, feed.captureNote, feed.queriesSeen)})${feed.scrollDiag ? `. Не догрузилось - ${feed.scrollDiag}` : ""}`);
-      return { data: { profile, posts, source: "browser", endReached }, status: "ok", account: account.name };
+      return { data: { profile, posts, source: "browser", endReached }, status: "ok", account: account.name,
+        ...(mode==="economy"&&freeMore?{moreLimit:amount}:{}) };
     } catch (error) {
+      if(error instanceof MoreAlreadyUsed)return {data:null,status:"web_budget",budgetReason:"more"};
       if(error instanceof BudgetReached)return {data:null,status:"web_budget"};
       const errMsg = (error instanceof Error ? error.message : String(error)).slice(0, 300);
       await logSystem(env, "error", "scraper", `Ошибка сбора @${username} (аккаунт: ${account.name}): ${errMsg}`);

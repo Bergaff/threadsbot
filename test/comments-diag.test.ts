@@ -422,6 +422,24 @@ describe("экономия Browser Run для сайта",()=>{
     expect(threadsMock.fetchProfileWithPosts).not.toHaveBeenCalled();
     expect(threadsMock.fetchCommentsByCode).not.toHaveBeenCalled();
   });
+  it("отдаёт продолжение HTTP и не обрезает уже показанные посты до десяти",async()=>{
+    const {env,state}=makeEnv();
+    Object.assign(env,{WEB_BROWSER_ECONOMY:"1",FREE_WEB_BROWSER_MINUTES:"90",FREE_WEB_ECONOMY_MINUTES:"40"});
+    state.set("eco-ms","5400000");
+    const posts=Array.from({length:24},(_,i)=>({text:"post "+i,author:"test",postUrl:"/@test/post/CODE"+i}));
+    const prepare=env.DB.prepare;
+    env.DB.prepare=(q:string)=>/SELECT data,cached_at FROM cache/.test(q)?{
+      bind:(_u:string,_m:string,page:number)=>({first:async()=>page===0?
+        {data:JSON.stringify({posts:posts.slice(0,23)}),cached_at:new Date().toISOString()}:null})
+    }:prepare(q);
+    const cached=await get(env,"profile/test?more=1&have=20");
+    expect((await cached.json<any>()).posts).toHaveLength(23);
+    expect(threadsMock.fetchProfileWithPosts).not.toHaveBeenCalled();
+    threadsMock.fetchProfileWithPosts.mockResolvedValueOnce({status:"ok",moreLimit:30,data:{source:"http",posts}});
+    const fresh=await get(env,"profile/test?more=1&have=23");
+    expect((await fresh.json<any>()).posts).toEqual(posts);
+    expect(threadsMock.fetchProfileWithPosts).toHaveBeenCalledWith(env,"test",expect.any(Number),expect.objectContaining({freeWeb:true,paginationHave:23}));
+  });
   it("не кеширует отказ бюджета как пустую ветку",async()=>{
     const {env,cacheSets}=makeEnv();env.WEB_BROWSER_ECONOMY="1";env.COMMENTS_CACHE_V2="1";
     threadsMock.fetchCommentsByCode.mockResolvedValueOnce({data:null,status:"web_budget"});

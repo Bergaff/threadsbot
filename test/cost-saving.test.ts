@@ -25,7 +25,7 @@ const env = (extra: Record<string, unknown> = {}) => ({ DB: { prepare: () => { c
 afterEach(() => { vi.unstubAllGlobals(); _resetHttpFirstHealth(); });
 
 describe("pr105: профиль сначала без браузера", () => {
-  it("порог: 10 постов для обычной загрузки, «Загрузить ещё» - всегда браузер", () => {
+  it("порог: 10 постов для обычной загрузки, полная глубокая пагинация требует браузера", () => {
     expect(httpFirstEnough(20, 20)).toBe(true);
     expect(httpFirstEnough(10, 20)).toBe(true);
     expect(httpFirstEnough(9, 20)).toBe(false);
@@ -153,4 +153,29 @@ it("offers manual loading after 40 minutes, while HTTP posts survive the hard ca
   expect((await load()).status).toBe("web_budget");
   vi.stubGlobal("fetch",vi.fn(async()=>new Response(profileHtml("zuck",1))));
   expect((await load()).data?.source).toBe("http");
+});
+
+it("keeps the HTTP tail and serves even one new author post after the daily cap",async()=>{
+ const e=env({FREE_WEB_BROWSER_MINUTES:"90",FREE_WEB_ECONOMY_MINUTES:"40",WEB_BROWSER_ECONOMY:"1"});
+ const prepare=e.DB.prepare;
+ e.DB.prepare=(q:string)=>q.includes("web_browser_ms")?{bind:()=>({first:async()=>({value:String(90*60000)})})}:prepare();
+ let count=23;
+ vi.stubGlobal("fetch",vi.fn(async()=>new Response(profileHtml("zuck",count,{otherAuthor:true,end:true}))));
+ const first=await fetchProfileWithPosts(e,"zuck",20,{webFirstScreen:true,freeWeb:true});
+ expect(first.data?.posts.length).toBe(23);
+ const more=()=>fetchProfileWithPosts(e,"zuck",31,{browserPurpose:"more",paginationBase:first.data!.posts,paginationHave:23,freeWeb:true});
+ expect((await more()).status).toBe("web_budget");
+ count=24;
+ const next=await more();
+ expect(next).toMatchObject({status:"ok",moreLimit:30,data:{source:"http"}});
+ expect(next.data?.posts.length).toBe(24);
+ expect(next.data?.endReached).toBeUndefined();
+ expect(next.data?.posts.every(p=>p.author==="zuck")).toBe(true);
+ count=36;
+ expect((await fetchProfileWithPosts(e,"zuck",20,{webFirstScreen:true,freeWeb:true})).data?.posts.length).toBe(30);
+});
+
+it("limits the economy increment, not the total number of cached cards",async()=>{
+ const {economyMoreTarget}=await import("../src/threads");
+ expect([1,10,15,23,29,30].map(have=>economyMoreTarget(have,have+20))).toEqual([11,20,25,30,30,30]);
 });

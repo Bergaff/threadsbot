@@ -42,3 +42,21 @@ it("sends a single absolute reset instant across the year boundary",async()=>{
   expect(await res.json()).toMatchObject({resetAt:Date.parse("2027-01-01T00:00:00+03:00")});
   expect(nextReset(now+1500)).toBe(nextReset(now)+86400000);
 });
+
+it("shares an atomic economy continuation across readers, resets it at midnight MSK",async()=>{
+ const {claimEconomyMore,economyMoreUsed}=await import("../src/browserBudget");
+ const sql=new DatabaseSync(":memory:");
+ sql.exec("CREATE TABLE bot_state(scope TEXT,state_key TEXT,value TEXT,updated_at TEXT,PRIMARY KEY(scope,state_key))");
+ const env={DB:{prepare(q:string){return {bind(...args:any[]){return {
+   async run(){return {meta:sql.prepare(q).run(...args)}},
+   async first(){return sql.prepare(q).get(...args)}
+ }}}}}} as unknown as Env;
+ const now=Date.parse("2027-01-01T20:59:59Z");
+ const attempts=await Promise.all(["@Zuck","zuck","ZUCK"].map(author=>claimEconomyMore(env,author,now)));
+ expect(attempts.filter(Boolean)).toHaveLength(1);
+ expect(await economyMoreUsed(env,"Zuck",now)).toBe(true);
+ expect(await economyMoreUsed(env,"Zuck",now+1000)).toBe(false);
+ expect(await claimEconomyMore(env,"other",now)).toBe(true);
+ expect(await claimEconomyMore(env,"zuck",now+1000)).toBe(true);
+ sql.close();
+});

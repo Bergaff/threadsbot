@@ -1086,9 +1086,6 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
           return Response.json({ok:true,cached:true,posts:basePosts,hasMore:true,retryAfter:Math.ceil((cachedOk.moreRetryAt-Date.now())/1000)}, {headers:noStore});
         }
         if(crawler)return cacheOnlyMiss();
-        if (!env.BROWSER) {
-          return Response.json({ ok: false, error: "Сервис временно недоступен. Повторите попытку позже." }, { status: 503, headers: noStore });
-        }
         const clientIp = request.headers.get("cf-connecting-ip") || "unknown";
         const { isPremium: morePremium } = await checkPremiumUser(request, env);
         if (!isAdmin && !morePremium && !isSearchBot) {
@@ -1103,23 +1100,19 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         }
 
         const freeWeb=await freeWebRequest(request,env,isAdmin||morePremium,username);
-        const moreMode=await browserMode(env,freeWeb);
-        if(moreMode==="blocked"||(moreMode==="economy"&&Math.max(have,basePosts.length)>=10)){
-          if(!isAdmin)ctx.waitUntil(trackScrape(env,"more","web_budget",0,Date.now()-reqStart).catch(()=>{}));
-          return budgetResponse(moreMode==="blocked"?"daily":"more");
-        }
+        if(!env.BROWSER&&!freeWeb)return Response.json({ok:false,error:"Сервис временно недоступен."},{status:503,headers:noStore});
         const target = profileFetchTarget(have, basePosts.length, limitedProfiles.has(request), MORE_POSTS_STEP, MORE_POSTS_MAX, limitedProfiles.get(request));
-        const flightKey = `${username}#more${target}:${freeWeb}`;
+        const flightKey = `${username}#more${target}:${freeWeb}:${have}:${basePosts.length}`;
         if (inFlightProfileFetches.has(flightKey)) markJoined(request, env.EXPERIMENT_REQUEST_METRICS === "1");
         try {
           const fresh = await inFlightProfileFetches.run(flightKey, () => {
             ctx.waitUntil(logSystem(env, "info", "api", `[API_MORE] @${username}: догружаем посты (есть ${have}, цель ${target})`).catch(()=>{}));
-            return fetchProfileWithPosts(env, username, target, { browserPurpose: "more", paginationBase: basePosts, freeWeb });
+            return fetchProfileWithPosts(env, username, target, { browserPurpose: "more", paginationBase: basePosts, paginationHave:have, freeWeb });
           });
           if (!isAdmin) {
             ctx.waitUntil(trackScrape(env, "more", fresh.status, fresh.data?.posts?.length || 0, Date.now() - reqStart, `@${username}`, fresh.error || "").catch(() => {}));
           }
-          if(fresh.status==="web_budget")return budgetResponse();
+          if(fresh.status==="web_budget")return budgetResponse(fresh.budgetReason);
           if(economy&&fresh.status==="access_restricted")await rememberPrivate(db,username);
           if (fresh.status === "access_restricted" || fresh.status === "user_not_found") {
             if (env.STORE_ENABLED === "1") await markStoreAuthorRestricted(env.DB,username,Date.now());
@@ -1129,17 +1122,17 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
             await logSystem(env, "warn", "api", `[API_MORE] @${username}: скрапер вернул ${fresh.status}`);
             return Response.json({ ok: false, status: fresh.status, error: "Не удалось догрузить посты. Попробуйте ещё раз через минуту." }, { status: 502, headers: noStore });
           }
-          if (fresh.data.source === "http") {
+          if (fresh.data.source === "http" && !fresh.moreLimit) {
             // Браузерные аккаунты не сработали, а публичная HTML-страница не умеет листать ленту.
             await logSystem(env, "warn", "api", `[API_MORE] @${username}: браузер недоступен, HTTP-источник не листает ленту`);
             return Response.json({ ok: false, retry: true, error: "Сейчас не удалось догрузить посты. Попробуйте ещё раз через минуту." }, { status: 503, headers: noStore });
           }
           const freshPosts = (fresh.data.posts || []).filter((p: any) => !p.author || String(p.author).toLowerCase().replace(/^@/,"") === username);
-          const merged = mergePostLists(basePosts, freshPosts).slice(0,moreMode==="economy"?10:MORE_POSTS_MAX);
+          const merged = mergePostLists(basePosts, freshPosts).slice(0,fresh.moreLimit??MORE_POSTS_MAX);
           const added = merged.length - basePosts.length;
           const visibleCount = Math.min(limitedProfiles.get(request)??MORE_POSTS_MAX,merged.length);
           const shownNew = Math.max(0, visibleCount - have);
-          const reachedEnd = fresh.data.endReached === true && moreMode!=="economy";
+          const reachedEnd = fresh.data.endReached === true && !fresh.moreLimit;
           const toCache: any = {
             ...(cachedOk || {}),
             ...fresh.data,
@@ -1158,6 +1151,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
             cached: false,
             profile: toCache.profile,
             posts: merged,
+            source: fresh.data.source,
             // false - только когда Threads сам подтвердил конец ленты
             hasMore: !reachedEnd,
             retryAfter: toCache.moreRetryAt ? 90 : undefined,
@@ -1316,7 +1310,9 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
             // Страница профиля теперь с содержимым (сохранённая копия) - сообщаем Яндексу/Bing
             ctx.waitUntil(notifyProfileUpdated(env, username, url.hostname).catch(() => null));
           }
-          const res = Response.json({ ok: true, cached: false, ...fetched.data }, {
+          const firstPage=freeWeb&&fetched.data.source==="http"&&fetched.data.posts.length>20
+            ? {...fetched.data,posts:fetched.data.posts.slice(0,20),hasMore:true}:fetched.data;
+          const res = Response.json({ ok: true, cached: false, ...firstPage }, {
             headers: {
               "cache-control": extendedWebProfileCache ? "no-store" : "public, max-age=600, s-maxage=900, stale-while-revalidate=1800",
             },

@@ -65,3 +65,22 @@ export async function budgetReport(env:Env){
   const label={normal:"обычный режим",economy:"экономный режим",blocked:"новые запуски приостановлены"};
   return "Бесплатный сайт с 00:00 МСК — "+(used/60000).toFixed(1)+" / "+limit/60000+" мин · "+label[mode(env,used)];
 }
+
+const moreScope=(author:string,now:number)=>"more:"+moscowDay(now)+":"+author.toLowerCase().replace(/^@/,"");
+
+// A fast rejection avoids waiting for a browser slot. The insert below still
+// decides who may launch when two requests race.
+export async function economyMoreUsed(env:Env,author:string,now=Date.now()){
+  return !!await env.DB.prepare("SELECT 1 FROM bot_state WHERE scope=? AND state_key='web_eco_more'")
+    .bind(moreScope(author,now)).first();
+}
+
+// One shared attempt per author per Moscow calendar day, across Worker isolates.
+// Use an atomic insert instead of a read followed by a write.
+export async function claimEconomyMore(env:Env,author:string,now=Date.now()){
+  const scope=moreScope(author,now);
+  const result=await env.DB.prepare(`INSERT INTO bot_state(scope,state_key,value,updated_at)
+    VALUES(?,'web_eco_more','1',?) ON CONFLICT(scope,state_key) DO NOTHING`)
+    .bind(scope,new Date(now).toISOString()).run();
+  return result.meta.changes===1;
+}
