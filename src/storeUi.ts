@@ -84,6 +84,7 @@ function onPhone(){
 function stopTimer(){if(stopPayment)stopPayment();clearInterval(countdown);countdown=undefined}
 modal.addEventListener('close',()=>{stopTimer();body.replaceChildren()})
 window.shopOpen=async function(mode,retry,selected){
+ if(mode!=='account')globalThis.tvBehavior?.('shop')
  stopTimer()
  if(!modal.open)modal.showModal()
  body.replaceChildren();line(tr('Загрузка…','Loading…'))
@@ -399,6 +400,7 @@ window.shopOpen=async function(mode,retry,selected){
  const shown=money(amountMinor,currency)
  const label=names[p]+' · '+shown
  const choice=button((method==='web'?tr('Картой','RollyPay'):lang==='en'?(p==='watch'&&!v.linked?'Continue to connect Telegram':'Pay with Telegram Stars'):'Telegram Stars')+' · '+shown,async()=>{
+ globalThis.tvBehavior?.('pay')
  track(p,currency,'click')
  try{
  if(order){
@@ -421,7 +423,7 @@ window.shopOpen=async function(mode,retry,selected){
  const r=await call('buy',{product:p,method,currency,amountMinor:String(amountMinor),...(isRenew?{renew:'1'}:{})})
  if(r.pending){track(p,currency,'blocked');return shopOpen('account')}
  return pay(r,p,label,currency)
- }catch(err){track(p,currency,'error');throw err}
+ }catch(err){globalThis.tvBehavior?.('failure');track(p,currency,'error');throw err}
  })
  if(method==='stars')choice.dataset.stars=p
 

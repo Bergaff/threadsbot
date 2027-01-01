@@ -15,7 +15,7 @@ export function metrikaId(env: Pick<Env, "YANDEX_METRIKA_ID">): string {
   return /^\d{5,12}$/.test(id) ? id : "";
 }
 
-/** Код счётчика в точности как выдала Метрика (настройки: Вебвизор, карта кликов, SSR, электронная коммерция) */
+/** Отключаем запись сеансов и ссылок для защиты данных магазина. */
 export function metrikaTag(id: string): string {
   if (!id) return "";
   return `<!-- Yandex.Metrika counter -->
@@ -27,7 +27,7 @@ export function metrikaTag(id: string): string {
         k=e.createElement(t),a=e.getElementsByTagName(t)[0],k.async=1,k.src=r,a.parentNode.insertBefore(k,a)
     })(window, document,'script','https://mc.yandex.ru/metrika/tag.js?id=${id}', 'ym');
 
-    ym(${id}, 'init', {ssr:true, webvisor:true, clickmap:true, ecommerce:"dataLayer", referrer: document.referrer, url: location.href, accurateTrackBounce:true, trackLinks:true});
+    ym(${id}, 'init', {ssr:true, webvisor:false, clickmap:true, ecommerce:"dataLayer", referrer: document.referrer.split(/[?#]/)[0], url: location.origin+location.pathname, accurateTrackBounce:true, trackLinks:false});
 </script>
 <noscript><div><img src="https://mc.yandex.ru/watch/${id}" style="position:absolute; left:-9999px;" alt="" /></div></noscript>
 <!-- /Yandex.Metrika counter -->`;

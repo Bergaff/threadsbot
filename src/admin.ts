@@ -1,3 +1,4 @@
+import {behaviorAdmin} from "./behavior";
 import {usageReport,renderUsageReport} from "./usageMetrics";
 import {storeAdmin} from "./storeAdmin";
 import { formatRequestSummary } from "./experimentMetrics";
@@ -197,6 +198,7 @@ export async function handleAdminRoute(request: Request, env: Env): Promise<Resp
     return renderLoginPage(false);
   }
 
+  if(path==="/admin/behavior")return behaviorAdmin(request,env);
   if(path==="/admin/store" || path==="/admin/store/")return storeAdmin(request,env);
   // Admin API Action: Add Account JSON
   if (path === "/admin/api/account/add" && request.method === "POST") {
@@ -1559,6 +1561,7 @@ async function renderDashboardPage(env: Env, db: Database, statsFlash = ""): Pro
   <header class="admin-header">
     <div class="admin-header-title">Threads Viewer - Админ панель</div>
     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      <a class="btn-admin" href="/admin/behavior">Поведение</a>
       <a class="btn-admin" href="/admin/store">Продажи</a>
       <button type="button" class="btn-admin" onclick="toggleTheme()" id="themeToggleBtn">Тема: Светлая</button>
       <a href="/" target="_blank" style="font-size:0.82rem;color:#888;">Открыть сайт</a>

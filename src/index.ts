@@ -1,3 +1,4 @@
+import {collectBehavior} from "./behavior";
 import {invoiceQrScript} from "./invoiceQrAsset";
 import {browserMode,budgetResponse,moscowDay} from "./browserBudget";
 import {markStoreAuthorRestricted, clearStoreAuthorRestriction} from "./storeRestrictions";
@@ -692,6 +693,13 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       return new Response(null, { status: 204, headers: { "cache-control": "no-store" } });
     }
 
+    if (url.pathname === "/api/behavior") {
+      const ip=request.headers.get("cf-connecting-ip");
+      if(request.method!=="POST"||request.headers.get("origin")!==url.origin)return new Response(null,{status:403});
+      if(ip&&!checkScraperRateLimit(ip+":behavior",100,300000).allowed)return new Response(null,{status:429});
+      if(!(await verifyAdmin(request,env)))await collectBehavior(request,env).catch(()=>console.warn("Behavior metric unavailable"));
+      return new Response(null,{status:204});
+    }
     if (url.pathname === "/api/usage") {
       if (request.method !== "POST" || (request.headers.get("origin") !== url.origin && request.headers.get("sec-fetch-site") !== "same-origin"))
         return new Response(null,{status:403,headers:{"cache-control":"no-store"}});
@@ -1809,6 +1817,7 @@ export default {
       (async () => {
         const db = new Database(env);
         await db.cleanup();
+        await env.DB.prepare("DELETE FROM behavior_pages WHERE started<?").bind(Date.now()-14*86400000).run().catch(()=>{});
         // Заглушка: на случай, если смена состояния прошла мимо (например, аккаунты правили прямо в D1)
         await syncMaintenance(env).catch(() => {});
         // IndexNow: после деплоя новой версии - главные страницы (один раз на версию)

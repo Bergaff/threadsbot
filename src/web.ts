@@ -1,3 +1,4 @@
+import {behaviorClient} from "./behaviorClient";
 import { isProfileContent } from "./profileContent";
 import {storePanel} from "./storeUi";
 import { hasReplies, parseCount, postCodeOf } from "./postCode";
@@ -2228,7 +2229,9 @@ export function renderHomePage(
 
   <script>
     var currentLang = "${lang}";
+    ${behaviorClient}
     function recordUsage(kind,author,count) {
+      globalThis.tvBehavior?.(kind);
       try {
         if (navigator.webdriver) return;
         var body=JSON.stringify({kind:kind,author:author||'',count:count||1});
@@ -2823,7 +2826,9 @@ export function renderProfilePage(
   <script>
     var currentUsername = "${esc(cleanUser)}";
     var currentLang = "${lang}";
+    ${behaviorClient}
     function recordUsage(kind,author,count) {
+      globalThis.tvBehavior?.(kind);
       try {
         if (navigator.webdriver) return;
         var body=JSON.stringify({kind:kind,author:author||'',count:count||1});
@@ -2957,6 +2962,7 @@ export function renderProfilePage(
         field.focus();field.select();
         try { copied=!!document.execCommand('copy'); } catch(ignored) {}
       }
+      if(copied)globalThis.tvBehavior?.('copy');
       status.textContent=copied ? (currentLang==='en'?'Link copied':'Ссылка скопирована') :
         (currentLang==='en'?'Select and copy the link above.':'Выделите и скопируйте ссылку выше.');
     }
@@ -3151,6 +3157,7 @@ export function renderProfilePage(
         .then(function(res) { return res.json().catch(function() { return { ok: false }; }); })
         .then(function(data) {
           if(data&&data.status==='web_budget'){
+            globalThis.tvBehavior?.('comments_budget');
             var note=document.createElement('div');
             if(refresh&&box._allComments&&box._allComments.length){
               var old=box.querySelector('.comment-timer');
@@ -3440,6 +3447,7 @@ export function renderProfilePage(
 
     if (!isLoaded || isStale) requestProfile(false);
     function requestProfile(manual) {
+      if(!isStale)globalThis.tvBehavior?.('loading');
       var stepIdx = 0;
       var stepsRu = [
         'Запрашиваем профиль, посты и медиа с серверов Threads',
@@ -3463,10 +3471,16 @@ export function renderProfilePage(
       }, 1800);
 
       fetch('/api/profile/' + encodeURIComponent(currentUsername) + (manual?'?manual=1':''))
-        .then(function(res) { return res.json(); })
+        .then(function(res) {
+          return res.json().then(function(data){
+            if(data && res.headers?.get?.('X-Viewer-Cache')==='HIT')data.cached=true;
+            return data;
+          });
+        })
         .then(function(res) {
           clearInterval(stepInterval);
           if(!isStale && (res.status==='web_manual'||res.status==='web_budget')){
+            globalThis.tvBehavior?.(res.status==='web_budget'?'budget':'manual');
             var card=document.getElementById('loadingBox');
             var heading=document.getElementById('loadingStatusTitle');
             var message=document.getElementById('loadingStatusText');
@@ -3482,6 +3496,7 @@ export function renderProfilePage(
               load.disabled=true;
               card.className='status-card status-card-loading';
               message.textContent=currentLang==='en'?'Loading posts':'Загрузка публикаций';
+              globalThis.tvBehavior?.('load');
               requestProfile(true);
             };
             message.replaceChildren(load);
@@ -3489,6 +3504,7 @@ export function renderProfilePage(
           }
           if (isStale && !(res.ok && ((res.posts && res.posts.length) || res.profile))) return;
           if (res.ok && (res.posts || res.profile)) {
+            globalThis.tvBehavior?.(res.cached?'cache':res.source==='http'?'http':'browser');
             var box = document.getElementById('loadingBox');
             if (box) box.style.display = 'none';
 
@@ -3538,6 +3554,7 @@ export function renderProfilePage(
             if (historyAvailable) setMoreButton('history');
             if (res.endReached === true && res.source !== 'http') { moreExhausted = true; setMoreButton('done'); }
           } else {
+            globalThis.tvBehavior?.(res.status==='access_restricted'?'private':res.status==='user_not_found'?'missing':'error');
             var box = document.getElementById('loadingBox');
             var title = document.getElementById('loadingStatusTitle');
             var txt = document.getElementById('loadingStatusText');
@@ -3567,6 +3584,7 @@ export function renderProfilePage(
         .catch(function() {
           clearInterval(stepInterval);
           if (isStale) return;
+          globalThis.tvBehavior?.('error');
           var box = document.getElementById('loadingBox');
           var title = document.getElementById('loadingStatusTitle');
           var txt = document.getElementById('loadingStatusText');
@@ -3659,6 +3677,7 @@ export function renderProfilePage(
         .then(function(data) {
           moreBusy = false;
           if(data&&data.status==='web_budget'){
+            globalThis.tvBehavior?.('more_budget');
             var more=document.getElementById('loadMoreBtn');
             more.hidden=true;more.style.display='none';
             budgetTimer(document.getElementById('moreTimer'),data,function(){
@@ -3898,10 +3917,11 @@ export function renderPrivacyPage(lang: Lang = "ru", origin = "https://threadsvi
     <p>The Service uses strictly necessary technical cookies and client-side LocalStorage:</p>
     <p>- Interface theme preference (light or dark mode, stored in LocalStorage);</p>
     <p>- Language preference (ru or en, stored in LocalStorage and a technical cookie);</p>
+    <p>Our usage report uses a random browser ID in local storage for 14 days. We track visible posts, active time, button actions, pseudonymous profile codes, country, device, language and referral category. Checkout clicks may be linked to confirmed orders through your store session. We clean up records older than 14 days. Do Not Track or Global Privacy Control disables this report.</p>
     <p>- Cookie notice acknowledgment (stored in LocalStorage to avoid repeated prompts);</p>
     <p>- Optional authentication token (threads_auth) for verified Telegram bot subscribers requesting an ad-free view.</p>
     ${metrika
-      ? `<p>The Service uses Yandex Metrica (YANDEX LLC) to count visits: it sets its own cookies (_ym_uid and similar) and collects anonymous technical data about the visit (pages viewed, referrer, device type, approximate region by IP). Webvisor records page interactions (scrolling, clicks) in anonymised form; text typed into fields is not recorded. You can block these cookies in your browser settings; the Service keeps working.</p>`
+      ? `<p>The Service uses Yandex Metrica (YANDEX LLC) to count visits: it sets its own cookies (_ym_uid and similar) and collects anonymous technical data about the visit (pages viewed, referrer, device type, approximate region by IP). You can block these cookies in your browser settings; the Service keeps working.</p>`
       : ""}
     ${ads
       ? ads === "aads" ? `<p>Advertising banners are provided by AADS (A-ADS). The advertising provider receives technical information needed to deliver and count ads, such as IP address and device information. Telegram bot subscribers using the ad-free view are not shown ads.</p>` : ads === "adsterra" ? `<p>Advertising banners are shown through the Adsterra advertising network. Adsterra and its advertisers may set their own cookies and use technical data about the visit (pages viewed, device type, approximate region by IP) to select and count ads. Banners are loaded in isolated frames and cannot redirect you away from the page. Telegram bot subscribers using the ad-free view are not shown ads. You can block these cookies in your browser settings; the Service keeps working.</p>` : `<p>Advertising is shown through the Yandex Advertising Network (YANDEX LLC). Yandex may set its own cookies and use technical data about the visit (pages viewed, device type, approximate region by IP) to select and count ads. Telegram bot subscribers using the ad-free view are not shown ads. You can block these cookies in your browser settings; the Service keeps working.</p>`
@@ -3943,8 +3963,9 @@ export function renderPrivacyPage(lang: Lang = "ru", origin = "https://threadsvi
     <p>- Сохранение языковой версии (ru или en, в cookie и LocalStorage);</p>
     <p>- Фиксация согласия с уведомлением об использовании файлов cookie (в LocalStorage);</p>
     <p>- Сессионный токен авторизации (threads_auth) для подписчиков Telegram-бота, использующих режим без рекламы.</p>
+    <p>Для отчёта о поведении на 14 дней сохраняем случайный код браузера в LocalStorage. Учитываем видимость карточек, активное время, действия, условный код профиля, страну, устройство, язык и категорию источника. Нажатия оплаты сопоставляем с подтверждёнными заказами через сессию магазина. Удаляем записи старше 14 дней. Сбор для этого отчёта отключается через Do Not Track или Global Privacy Control.</p>
     ${metrika
-      ? `<p>Для подсчёта посещаемости используется сервис Яндекс Метрика (ООО «ЯНДЕКС»): он устанавливает собственные файлы cookie (_ym_uid и подобные) и собирает обезличенные технические данные о визите (просмотренные страницы, источник перехода, тип устройства, примерный регион по IP-адресу). Вебвизор записывает действия на странице (прокрутку, клики) в обезличенном виде, текст, вводимый в поля, не записывается. Эти cookie можно запретить в настройках браузера - сайт продолжит работать.</p>` : ""}
+      ? `<p>Для подсчёта посещаемости используется сервис Яндекс Метрика (ООО «ЯНДЕКС»): он устанавливает собственные файлы cookie (_ym_uid и подобные) и собирает обезличенные технические данные о визите (просмотренные страницы, источник перехода, тип устройства, примерный регион по IP-адресу). Эти cookie можно запретить в настройках браузера - сайт продолжит работать.</p>` : ""}
     ${ads
       ? ads === "aads" ? `<p>Рекламные баннеры предоставляются сетью AADS (A-ADS). Рекламная сеть получает технические данные, необходимые для показа и учёта рекламы, включая IP-адрес и сведения об устройстве. Подписчикам Telegram-бота в режиме без рекламы она не показывается.</p>` : ads === "adsterra" ? `<p>Рекламные баннеры на сайте показываются через рекламную сеть Adsterra. Adsterra и её рекламодатели могут устанавливать собственные файлы cookie и использовать технические данные о визите (просмотренные страницы, тип устройства, примерный регион по IP-адресу) для подбора и учёта показов рекламы. Баннеры загружаются в изолированных рамках и не могут перенаправить вас с текущей страницы. Подписчикам Telegram-бота в режиме без рекламы она не показывается. Эти файлы cookie можно запретить в настройках браузера, сервис продолжит работать.</p>` : `<p>Реклама на сайте показывается через Рекламную сеть Яндекса (ООО «ЯНДЕКС»). Яндекс может устанавливать собственные файлы cookie и использовать технические данные о визите (просмотренные страницы, тип устройства, примерный регион по IP-адресу) для подбора и учёта показов рекламы. Подписчикам Telegram-бота в режиме без рекламы она не показывается. Эти файлы cookie можно запретить в настройках браузера, сервис продолжит работать.</p>`
       : `<p>Сервис не применяет сторонние межсайтовые трекеры и пиксели рекламных сетей.</p>`}
