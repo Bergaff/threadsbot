@@ -1,8 +1,9 @@
 import {invoiceQrScript} from "../src/invoiceQrAsset";
 // @vitest-environment happy-dom
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { renderProfilePage } from "../src/web";
 import type { Env } from "../src/config";
+afterEach(()=>{sessionStorage.removeItem("tv.checkout.v1")});
 
 it("offers plans at 30 without another scrape and offers Mini on short profiles", async () => {
   const html = await renderProfilePage({STORE_ENABLED:"1",STORE_LIMITS:"1"} as Env,"mosseri",null,null,"ru").text();
@@ -446,4 +447,72 @@ it.each(["mobile","desktop","fallback","expired"])("opens a Stars invoice on %s 
    window.dispatchEvent(new Event('focus'));
    expect(checks).toBe(1);
  }finally{agent.mockRestore();delete (window as any).threadsInvoiceQR;modal.dispatchEvent(new Event('close'));delete (window as any).shopOpen;delete (window as any).shopInit;document.body.replaceChildren()}
+});
+
+it.each(["ru","pt-BR"])("uses a single mobile checkout step, resumes and restores a paid reader (%s)",async locale=>{
+ const ua=vi.spyOn(window.navigator,"userAgent","get").mockReturnValue("Mozilla/5.0 (Android Mobile)");
+ const language=vi.spyOn(window.navigator,"language","get").mockReturnValue(locale);
+ const {storePanel}=await import("../src/storeUi");
+ const [markup,js]=storePanel("author",locale==="ru"?"ru":"en").split("<script>");
+ document.body.innerHTML=markup;
+ const modal=document.querySelector("dialog")!;
+ modal.showModal=()=>{modal.open=true};
+ modal.close=()=>{modal.open=false;modal.dispatchEvent(new Event('close'))};
+ modal.addEventListener("click",e=>{if(e.target instanceof HTMLAnchorElement)e.preventDefault()});
+ const events:any[]=[];
+ const order={id:"xshop_1",product:"history",currency:"XTR",amount_minor:20,status:"pending"};
+ const fetch=vi.fn(async(_:string,init:RequestInit)=>{
+   const data=JSON.parse(String(init.body));events.push(data);
+   return {json:async()=>data.action==="buy"||data.action==="checkout"?
+     {ok:true,order:order.id,invoiceUrl:"https://t.me/$private",expires:Date.now()+900000}:
+     data.action==="payment_status"?{ok:true,status:order.status,product:order.product,currency:order.currency}:
+     {ok:true,active:["history","day"],plans:[],web:locale==="ru"?["history"]:[],stars:{history:20},orders:events.some(e=>e.action==="buy")?[order]:[]}};
+ });
+ const w=window as any;w.tvReadPosition=()=>({y:120,posts:45,mode:"history",thread:"ABC"});
+ w.tvAfterPay=vi.fn();
+ try{
+   new Function("fetch",js.split("</script>")[0])(fetch);
+   await w.shopOpen("history");
+   expect(modal.querySelector('[data-plan]')).toBeNull();
+   expect(modal.textContent).toContain(locale==="ru"?"29 ₽":"Pagar no Telegram");
+   if(locale!=="ru")expect(modal.textContent).not.toContain("₽");
+   modal.querySelector<HTMLButtonElement>('[data-stars="history"]')!.click();
+   await vi.waitFor(()=>expect(modal.querySelector("a")).not.toBeNull());
+   modal.close();
+   const dock=document.getElementById("checkout-dock")!;
+   expect(dock.hidden).toBe(false);
+   expect(sessionStorage.getItem("tv.checkout.v1")).not.toContain("$private");
+   dock.querySelector<HTMLButtonElement>("[data-resume]")!.click();
+   await vi.waitFor(()=>expect(events.filter(e=>e.action==="checkout")).toHaveLength(1));
+   expect(events.filter(e=>e.action==="buy")).toHaveLength(1);
+   window.dispatchEvent(new Event("blur"));
+   order.status="fulfilled";window.dispatchEvent(new Event("focus"));
+   await vi.waitFor(()=>expect(w.tvAfterPay).toHaveBeenCalledWith(expect.objectContaining({y:120,posts:45,thread:"ABC",mode:"history"})),{timeout:2200});
+   expect(events.some(e=>e.event==="back")).toBe(true);
+   expect(sessionStorage.getItem("tv.checkout.v1")).toBeNull();
+ }finally{ua.mockRestore();language.mockRestore();modal.close();delete w.tvReadPosition;delete w.tvAfterPay;document.body.replaceChildren()}
+});
+
+it("restores the original comment after a RUB checkout page reload without a second purchase",async()=>{
+ const {storePanel}=await import("../src/storeUi");
+ const [markup,js]=storePanel("author","ru").split("<script>");
+ const html=await renderProfilePage({STORE_ENABLED:"1",STORE_LIMITS:"1"} as Env,"author",null,null,"ru").text();
+ const client=html.slice(html.indexOf("window.tvReadPosition=function"),html.indexOf("function loadMorePosts()"));
+ document.body.innerHTML=markup+'<div id="postsFeed"><article class="post-card"><div class="comments-box" id="comments-13" data-code="abc"></div></article></div>';
+ const more=vi.fn(),toggle=vi.fn(),w=window as any;
+ const actions:string[]=[];
+ const fetch=vi.fn(async(_:string,init:RequestInit)=>{
+   const data=JSON.parse(String(init.body));actions.push(data.action);
+   return {json:async()=>({ok:true,status:"fulfilled",product:"day",currency:"RUB"})};
+ });
+ try{
+   new Function("window","document","more","toggleComments","var currentUsername='author',currentLang='ru',historyAvailable=true,moreExhausted=false,loadedPostCount=30;var loadMorePosts=async()=>{loadedPostCount+=15;more()};"+client)(window,document,more,toggle);
+   sessionStorage.setItem("tv.checkout.v1",JSON.stringify({author:"author",order:"shop_one",p:"day",currency:"RUB",label:"Day",mode:"comments",thread:"abc",posts:45,y:500,start:Date.now(),departed:true}));
+   new Function("fetch",js.split("</script>")[0])(fetch);
+   await vi.waitFor(()=>expect(toggle).toHaveBeenCalledWith(13));
+   expect(more).toHaveBeenCalledTimes(1);
+   expect(actions).toContain("payment_status");
+   expect(actions).not.toContain("buy");
+   expect(sessionStorage.getItem("tv.checkout.v1")).toBeNull();
+ }finally{delete w.tvReadPosition;delete w.tvAfterPay;document.body.replaceChildren()}
 });

@@ -1,4 +1,4 @@
-import { realOwner, salesSummary, funnelReport, stepLabels } from "./storeFunnel";
+import { deviceFunnel, realOwner, salesSummary, funnelReport, stepLabels } from "./storeFunnel";
 import { storeHealth } from "./storeHealth";
 import type { Env } from "./config";
 import { stars } from "./storeStars";
@@ -95,6 +95,10 @@ export async function storeAdmin(req: Request, env: Env) {
   const eur = await euroReady(env.DB);
   const funnel = await funnelReport(env.DB,env).catch(()=>null);
   const summary=await salesSummary(env).catch(()=>"");
+  const devices=await deviceFunnel(env).catch(()=>null);
+  const mobileHtml=`<h2>Мобильная воронка продаж · 14 дней</h2>
+  <p>Уникальные покупатели на каждом этапе по устройству и способу. Переход означает попытку открыть кассу или Telegram. Возврат фиксируется при возвращении во вкладку. Чтение учитывается после выдачи доступа. Оплата подтверждена сервером. Этапы считаются независимо, тестовые покупатели исключены.</p>
+  ${devices?table(devices):"Данные временно недоступны"}`;
   const funnelHtml = funnel ? `<pre style="white-space:pre-wrap;font:inherit">${esc(summary)}</pre><h2>Путь к оплате за 14 дней</h2>
   <p>Доля покупателей, у которых после выбора способа оплаты зарегистрирован платёж за тот же тариф в той же валюте и языковой версии. Возвраты показаны отдельно.</p>
   ${table(funnel[2].results)}
@@ -147,7 +151,7 @@ ${Object.values(catalog).filter(item=>item.product!=="export")
       "</form>",
   )
   .join("")}
-${funnelHtml}${checks}<h2>Заказы за 7 дней</h2>${table(orders.results)}<h2>Ожидание, ошибки и возвраты</h2>${table(issues.results)}<h2>Уведомления</h2>${table(watch.results)}<h2>Показы и выбор тарифа за 7 дней</h2><p>view — показ, select — выбор тарифа, click — клики прежних версий. Повторы учитываются.</p>${table(traffic.results)}</html>`,
+${mobileHtml}${funnelHtml}${checks}<h2>Заказы за 7 дней</h2>${table(orders.results)}<h2>Ожидание, ошибки и возвраты</h2>${table(issues.results)}<h2>Уведомления</h2>${table(watch.results)}<h2>Показы и выбор тарифа за 7 дней</h2><p>view — показ, select — выбор тарифа, click — клики прежних версий. Повторы учитываются.</p>${table(traffic.results)}</html>`,
     {
       headers: {
         "content-type": "text/html;charset=utf-8",

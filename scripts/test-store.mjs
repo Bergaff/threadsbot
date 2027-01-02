@@ -8,7 +8,7 @@ import {createCommerceSession,recoverCommerceSession,commerceSessionCookie} from
 import {adFree,readExtras,telegramPlan} from './src/storeReading'
 import {commerceTermsSnapshot} from './src/commerceCatalog'
 import {startTrial,trialPause,trialInfo,audience} from './src/storeTrial'
-import {salesSummary,recordStep} from './src/storeFunnel'
+import {salesSummary,recordStep,deviceFunnel} from './src/storeFunnel'
 import {watchBot,runStore} from './src/storeWatch'
 import {starUpdate} from './src/storeStars'
 import {markStoreAuthorRestricted,clearStoreAuthorRestriction} from './src/storeRestrictions'
@@ -144,6 +144,8 @@ const euro=await s("SELECT * FROM commerce_orders WHERE owner_id=?",en.ownerId).
 check(euro.currency==='RUB'&&euro.amount_minor===4900&&!JSON.parse(euro.terms_json).eurCents,'order snapshot')
 const resume=token=>requestShop(token,'checkout',{order:euro.id,lang:'ru'})
 check((await (await resume(en.sessionToken)).json()).url==='https://pay.test/checkout','resume same checkout')
+check((await (await requestShop(en.sessionToken,'payment_status',{order:euro.id,lang:'ru'})).json()).currency==='RUB','owned RUB polling')
+check(!(await requestShop(sessionToken,'payment_status',{order:euro.id,lang:'ru'})).ok,'foreign RUB polling')
 check(!(await resume(sessionToken)).ok,'foreign checkout')
 check((await rub()).status===409,'no duplicate')
 const evt={order_id:euro.id,payment_id:'pay-eur',status:'paid',currency:'RUB',amount:'49.00'}
@@ -176,6 +178,8 @@ check((await s("SELECT n FROM store_funnel WHERE step='click' AND owner_id=?",st
 const prices=await (await site('status')).json()
 check(prices.webCurrency==='XTR'&&prices.stars.day===30&&!prices.web.length,'Stars only')
 const direct=await (await site('buy')).json()
+check((await site('metric',{event:'offer'})).ok,'device offer')
+check(!(await site('metric',{event:'read',order:direct.order})).ok,'cannot mark pending order as read')
 check(direct.invoiceUrl?.startsWith("https://t.me/$"),'unlinked direct invoice')
 check((await (await site('checkout',{order:direct.order})).json()).invoiceUrl===direct.invoiceUrl,'resume same link')
 check(!(await site('buy')).ok,'duplicate invoice blocked')
@@ -192,6 +196,9 @@ const chargeDirect={...preDirect,telegram_payment_charge_id:'charge-direct'}
 await starUpdate(starEnv,{message:{from:{id:789},successful_payment:chargeDirect}},gate)
 await starUpdate(starEnv,{message:{from:{id:789},successful_payment:chargeDirect}},gate)
 check((await (await site('payment_status',{order:direct.order})).json()).status==='fulfilled','poll confirmed')
+check((await site('metric',{event:'read',order:direct.order})).ok,'confirmed read')
+const stripe=(await deviceFunnel(starEnv)).find(r=>r.Способ==='Stars'&&r.Устройство==='ПК')
+check(stripe?.Счёт===1&&stripe.Нажали===1&&stripe.Оплатили===1&&stripe.Читают===1&&stripe.Предложение===1,'device funnel '+JSON.stringify(stripe))
 check((await telegramPlan(db,789))?.product==='day'&&!await telegramPlan(db,333),'only verified payer has plan')
 check(!await s("SELECT 1 FROM commerce_watch_links WHERE owner_id=?",starSession.ownerId).first(),"no implicit account takeover")
 await starUpdate(starEnv,{message:{from:{id:789},refunded_payment:chargeDirect}},gate)

@@ -6,7 +6,7 @@ import {allowStoreSession} from "./storeRateLimit";
 import {storeAuthorRestricted} from "./storeRestrictions";
 import {readExtras,linkedSubscription} from "./storeReading";
 import { nextReadingDay } from "./commerceCatalog";
-import { recordStep } from "./storeFunnel";
+import { checkoutDevice, recordStep } from "./storeFunnel";
 import { stars } from "./storeStars";
 import { Telegram } from "./telegram";
 import type { Env } from "./config";
@@ -459,6 +459,11 @@ export async function storeApi(req: Request, env: Env, admin=false) {
     await recordStep(db,owner||"anon_"+await visitorId(req,env),"watch","-","impression",lang,String(req.cf?.country||"--"));
     return json({ok:true});
   }
+  if(action==="premium_hint"){
+    if(env.STORE_PAUSE==="1"||!(await offers(env)).includes("premium"))return json({ok:true,show:false});
+    if(owner && (await rights(db,owner,author)).all)return json({ok:true,show:false});
+    return json({ok:true,show:!!stars(env).premium||lang==="ru"&&webProducts(env).includes("premium")});
+  }
   if (!owner) return fail("session_required", 401);
   if(admin && ["buy","status","trial","checkout"].includes(action))await recordStep(db,owner,"admin","-","test_owner",lang,"--");
   if(action==="metric" && body.event==="open"){
@@ -466,17 +471,28 @@ export async function storeApi(req: Request, env: Env, admin=false) {
     return json({ok:true});
   }
   const s = (q: string, ...args: unknown[]) => db.prepare(q).bind(...args);
+  if(action==="metric" && ["offer","back","read"].includes(body.event) && Object.hasOwn(catalog,product) &&
+      ["RUB","XTR"].includes(body.currency)){
+    if(body.event!=="offer"){
+      const row=await s("SELECT status FROM commerce_orders WHERE owner_id=? AND id=? AND product=? AND currency=?",
+        owner,body.order||"",product,body.currency).first<{status:string}>();
+      if(!row || (body.event==="read" && row.status!=="fulfilled"))return fail("check_status",409);
+    }
+    await recordStep(db,owner,product,body.currency,"d/"+checkoutDevice(req)+"/"+body.event,lang,"--");
+    return json({ok:true});
+  }
   if (action==="metric" && body.currency && Object.hasOwn(catalog,product) &&
       (["click","link","linked","resume","redirect","blocked","error","bot_open"].includes(body.event) &&
       ["RUB","EUR","XTR"].includes(body.currency) || body.currency==="trial" && ["link","linked","bot_open"].includes(body.event))) {
+    if(["click","redirect"].includes(body.event))await recordStep(db,owner,product,body.currency,"d/"+checkoutDevice(req)+"/"+body.event,lang,"--");
     await recordStep(db,owner,product,body.currency,body.event,lang,String(req.cf?.country || "--"));
     return json({ok:true});
   }
   if(action==="payment_status" && body.order){
-    const row=await s("SELECT status,created_at FROM commerce_orders WHERE owner_id=? AND id=? AND currency='XTR'",owner,body.order)
-      .first<{status:string;created_at:string}>();
+    const row=await s("SELECT status,created_at,currency,product FROM commerce_orders WHERE owner_id=? AND id=?",owner,body.order)
+      .first<{status:string;created_at:string;currency:string;product:string}>();
     if(!row)return fail("check_status",404);
-    return json({ok:true,status:row.status==="pending"&&Date.parse(row.created_at)+900000<=now?"expired":row.status});
+    return json({ok:true,product:row.product,currency:row.currency,status:row.currency==="XTR"&&row.status==="pending"&&Date.parse(row.created_at)+900000<=now?"expired":row.status});
   }
   const linked = !!(await s(
     "SELECT 1 FROM commerce_watch_links WHERE owner_id=?",
@@ -537,7 +553,7 @@ export async function storeApi(req: Request, env: Env, admin=false) {
     if (bill.status !== "created") return fail("check_status",409);
     if (body.checkOnly==="1") return json({ok:true,active:true,expires:bill.expires_at});
     if (!bill.pay_url?.startsWith("https://")) return fail("missing_url",409);
-    return json({ok:true,url:bill.pay_url});
+    return json({ok:true,url:bill.pay_url,order:body.order,expires:Date.parse(bill.expires_at||"")||undefined});
   }
   if (action === "init") return json({ ok: true });
   if (action === "status") {
@@ -744,6 +760,7 @@ export async function storeApi(req: Request, env: Env, admin=false) {
     JSON.stringify({
       ...terms,
       lang,
+      checkoutDevice:checkoutDevice(req),
       ...(xtr?{directStars:true}:{}),
       amountMinor: price,
       currency: xtr ? "XTR" : terms.currency,
@@ -810,5 +827,5 @@ export async function storeApi(req: Request, env: Env, admin=false) {
       order,
     ),
   ]);
-  return json({ ok: true, url: result.payUrl });
+  return json({ ok: true, url: result.payUrl,order,expires:Date.parse(result.expiresAt||"")||undefined });
 }

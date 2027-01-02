@@ -42,6 +42,7 @@ export interface RollyCreateInput {
 export interface RollyCreateResult {
   ok: boolean;
   payUrl?: string;
+  expiresAt?: string;
   paymentId?: string;
   error?: string;
   /** HTTP-статус последней попытки (для логов) */
@@ -131,7 +132,7 @@ export async function createRollyPayment(env: Env, input: RollyCreateInput): Pro
     let data: any = null;
     try { data = JSON.parse(text); } catch { /* не JSON */ }
     if (res.ok && data?.pay_url) {
-      return { ok: true, payUrl: String(data.pay_url), paymentId: data.payment_id ? String(data.payment_id) : undefined, status: res.status };
+      return { ok: true, payUrl: String(data.pay_url), expiresAt: typeof data.expires_at==="string"?data.expires_at:undefined, paymentId: data.payment_id ? String(data.payment_id) : undefined, status: res.status };
     }
     const detail = data?.error || data?.message || data?.detail;
     const msg = data ? (typeof detail === "string" ? detail : JSON.stringify(detail || data)).slice(0, 300)

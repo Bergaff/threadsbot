@@ -2747,7 +2747,7 @@ export function renderProfilePage(
         <span>${t.anon_label}</span>
       </div>
 
-      ${env.STORE_ENABLED==="1"?storePanel(cleanUser,lang,env.STORE_LIMITS==="1"):""}
+      ${env.STORE_ENABLED==="1"?storePanel(cleanUser,lang,env.STORE_LIMITS==="1",isPremium):""}
       <div class="profile-actions">
         <a href="https://t.me/${esc(tgUser)}?start=sub_${esc(cleanUser.replaceAll(".","-"))}" target="_blank" rel="noopener" class="btn-sharp btn-sharp-tg">
           ${t.sub_tg}
@@ -3166,7 +3166,7 @@ export function renderProfilePage(
             }else box.replaceChildren(note);
             budgetTimer(note,data,function(){loadCommentsForPost(username,idx,false)});return
           }
-          if(data && data.offer && window.shopOpen){box.style.display='none';shopOpen('comments',data.retryAt);return}
+          if(data && data.offer && window.shopOpen){box.style.display='none';window.tvBlockedThread=code;shopOpen('comments',data.retryAt);return}
           if (data && Number(data.retryAfter) > 0) box._refreshUntil = Date.now() + Number(data.retryAfter) * 1000;
           if (data && data.repliesUnavailable && !data.comments?.length) {
             delete box._allComments;
@@ -3668,6 +3668,41 @@ export function renderProfilePage(
       }
       readingTimer=setInterval(tick,30000);tick();
     }
+    window.tvReadPosition=function(mode){
+      var boxes=Array.from(document.querySelectorAll('#postsFeed .comments-box'));
+      var open=boxes.find(function(el){return el.style.display==='block' && el.getBoundingClientRect().bottom>=0});
+      var top=boxes.find(function(el){return el.closest('article').getBoundingClientRect().bottom>0});
+      return {y:window.scrollY||0,posts:loadedPostCount,mode:mode,
+        anchor:top?.dataset.code||'',delta:top?.closest('article').getBoundingClientRect().top||0,
+        thread:mode==='comments'?window.tvBlockedThread||'':open?.dataset.code||''};
+    };
+    window.tvAfterPay=async function(x){
+      if(x.author!==currentUsername)return;
+      if(typeof showToast==='function')showToast(currentLang==='ru'?'Оплата прошла. Доступ открыт.':'Payment received. Access is active.');
+      historyAvailable=false;
+      var limit=Math.min(100,Number(x.posts)||0);
+      for(var i=0;!loadedPostCount&&i<60;i++)await new Promise(function(resolve){setTimeout(resolve,250)});
+      for(var j=0;j<7&&loadedPostCount>0&&loadedPostCount<limit&&!moreExhausted;j++){
+        var before=loadedPostCount;
+        await loadMorePosts();
+        if(loadedPostCount===before)break;
+      }
+      var boxes=Array.from(document.querySelectorAll('#postsFeed .comments-box'));
+      var thread=x.thread&&boxes.find(function(b){return b.dataset.code===x.thread});
+      var anchor=x.anchor&&boxes.find(function(b){return b.dataset.code===x.anchor});
+      if(thread && (!thread.dataset.loaded||thread.style.display!=='block')){
+        thread.style.display='none';
+        toggleComments(Number(thread.id.slice(9)));
+      }
+      if(thread&&x.mode==='comments')thread.scrollIntoView({block:'center'});
+      else if(anchor)window.scrollBy(0,anchor.closest('article').getBoundingClientRect().top-x.delta);
+      else if(Number.isFinite(x.y))window.scrollTo(0,x.y);
+      if(x.mode==='history' && loadedPostCount===limit && loadedPostCount>0 && !moreExhausted){
+        historyAvailable=false;
+        await loadMorePosts();
+        if(loadedPostCount>limit)document.querySelectorAll('#postsFeed article.post-card')[limit]?.scrollIntoView({block:'start'});
+      }
+    };
     function loadMorePosts() {
       if (moreBusy || moreExhausted) return;
       if(typeof recordUsage==='function')recordUsage('more',currentUsername);
@@ -3675,7 +3710,7 @@ export function renderProfilePage(
       if (historyAvailable && window.shopOpen) { window.shopOpen('history'); return; }
       moreBusy = true;
       setMoreButton('busy');
-      (window.shopInit && ${env.STORE_LIMITS==="1"} && loadedPostCount>=30 ? window.shopInit() : Promise.resolve())
+      return (window.shopInit && ${env.STORE_LIMITS==="1"} && loadedPostCount>=30 ? window.shopInit() : Promise.resolve())
         .then(function(){return fetch('/api/profile/' + encodeURIComponent(currentUsername) + '?more=1&have=' + loadedPostCount)})
         .then(function(r) { return r.json(); })
         .then(function(data) {

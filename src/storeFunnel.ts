@@ -23,7 +23,7 @@ export async function funnelReport(db:D1Database,env?:Env) {
   // Client events cannot create a payment or delivery milestone.
   const source=`WITH raw AS (
     SELECT owner_id,product,currency,step,seen_at,lang,country,n FROM store_funnel
-      WHERE day>=date('now','-13 days')
+      WHERE day>=date('now','-13 days') AND step NOT LIKE 'd/%'
     UNION ALL
     SELECT owner_id,product,currency,'order',created_at,json_extract(terms_json,'$.lang'),'',1
       FROM commerce_orders WHERE created_at>=date('now','-13 days')
@@ -122,4 +122,34 @@ export async function salesSummary(env:Env,now=Date.now()){
     "До перехода к счёту "+count("no_send")+" · после перехода "+count("no_paid"),
     "Уникальные профили магазина. Показы до входа приблизительны. Известные тесты исключены."
   ].join("\n");
+}
+
+// Checkout device is derived on the Worker. Only the server can supply the
+// invoice and paid stages. Counts are unique owners per stage, not clicks.
+export function checkoutDevice(req:Request){
+  const ua=req.headers.get("user-agent")||"";
+  return /Android/i.test(ua)?"Android":/iPhone|iPad|iPod/i.test(ua)?"iOS":"Desktop";
+}
+export async function deviceFunnel(env:Env){
+  const result=await env.DB.prepare(`WITH orders AS (
+    SELECT o.owner_id,o.currency,o.id,o.status,json_extract(o.terms_json,'$.checkoutDevice') device
+    FROM commerce_orders o WHERE o.created_at>=date('now','-13 days') AND o.currency IN ('RUB','XTR')
+  ), events AS (
+    SELECT owner_id,currency,substr(step,3,instr(substr(step,3),'/')-1) device,
+      substr(step,instr(substr(step,3),'/')+3) stage FROM store_funnel
+      WHERE day>=date('now','-13 days') AND step LIKE 'd/%' AND currency IN ('RUB','XTR')
+    UNION ALL SELECT o.owner_id,o.currency,o.device,'invoice' FROM orders o JOIN store_invoices i ON i.order_id=o.id
+    UNION ALL SELECT o.owner_id,o.currency,o.device,'confirmed' FROM orders o JOIN commerce_payment_charges c ON c.order_id=o.id
+      WHERE o.status IN ('paid','fulfilled')
+  ), users AS (
+    SELECT owner_id,device,currency,max(stage='offer') a,max(stage='click') b,max(stage='invoice') c,
+      max(stage='redirect') d,max(stage='back') e,max(stage='confirmed') f,max(stage='read') g
+    FROM events WHERE device IN ('Android','iOS','Desktop') AND ${realOwner(env,'owner_id')}
+    GROUP BY owner_id,device,currency
+  )
+  SELECT CASE device WHEN 'Desktop' THEN 'ПК' WHEN 'iOS' THEN 'iPhone / iPad' ELSE device END Устройство,
+    CASE currency WHEN 'XTR' THEN 'Stars' ELSE 'RollyPay' END Способ,
+    sum(a) Предложение,sum(b) Нажали,sum(c) Счёт,sum(d) Переход,sum(e) Возврат,sum(f) Оплатили,sum(g) Читают
+  FROM users GROUP BY device,currency ORDER BY currency,device`).all<Record<string,unknown>>();
+  return result.results;
 }
