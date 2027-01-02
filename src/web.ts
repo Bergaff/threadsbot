@@ -3474,13 +3474,15 @@ export function renderProfilePage(
         .then(function(res) {
           return res.json().then(function(data){
             if(data && res.headers?.get?.('X-Viewer-Cache')==='HIT')data.cached=true;
+            if(data && res.status===429 && data.status!=='web_budget')data.status='throttled';
             return data;
           });
         })
         .then(function(res) {
           clearInterval(stepInterval);
+          if(isStale && res.status==='web_manual')globalThis.tvBehavior?.('background_manual');
           if(!isStale && (res.status==='web_manual'||res.status==='web_budget')){
-            globalThis.tvBehavior?.(res.status==='web_budget'?'budget':'manual');
+            if(res.status==='web_budget')globalThis.tvBehavior?.('budget');
             var card=document.getElementById('loadingBox');
             var heading=document.getElementById('loadingStatusTitle');
             var message=document.getElementById('loadingStatusText');
@@ -3500,11 +3502,12 @@ export function renderProfilePage(
               requestProfile(true);
             };
             message.replaceChildren(load);
+            globalThis.tvBehavior?.('manual');
             return;
           }
           if (isStale && !(res.ok && ((res.posts && res.posts.length) || res.profile))) return;
           if (res.ok && (res.posts || res.profile)) {
-            globalThis.tvBehavior?.(res.cached?'cache':res.source==='http'?'http':'browser');
+            globalThis.tvBehavior?.(!res.posts?.length?'empty':res.cached?'cache':res.source==='http'?'http':'browser');
             var box = document.getElementById('loadingBox');
             if (box) box.style.display = 'none';
 
@@ -3554,7 +3557,8 @@ export function renderProfilePage(
             if (historyAvailable) setMoreButton('history');
             if (res.endReached === true && res.source !== 'http') { moreExhausted = true; setMoreButton('done'); }
           } else {
-            globalThis.tvBehavior?.(res.status==='access_restricted'?'private':res.status==='user_not_found'?'missing':'error');
+            globalThis.tvBehavior?.(res.status==='access_restricted'?'private':res.status==='user_not_found'?'missing':
+              res.status==='browser_busy'?'busy':res.status==='no_posts'?'empty':res.status==='throttled'?'throttled':'error');
             var box = document.getElementById('loadingBox');
             var title = document.getElementById('loadingStatusTitle');
             var txt = document.getElementById('loadingStatusText');
@@ -3584,7 +3588,7 @@ export function renderProfilePage(
         .catch(function() {
           clearInterval(stepInterval);
           if (isStale) return;
-          globalThis.tvBehavior?.('error');
+          globalThis.tvBehavior?.('network');
           var box = document.getElementById('loadingBox');
           var title = document.getElementById('loadingStatusTitle');
           var txt = document.getElementById('loadingStatusText');

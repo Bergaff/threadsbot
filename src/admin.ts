@@ -1023,6 +1023,7 @@ const ROBOT_KIND_LABEL: Record<string, string> = {
   ai: "ИИ-краулеры",
   script: "Скрипты / парсеры",
   monitor: "Мониторинг",
+  bulk: "Предполагаемый массовый обход",
   other: "Прочие боты (не поисковики)",
 };
 
@@ -1317,7 +1318,8 @@ function renderTruthSections(env: Env, t: SiteTruth, analytics: any, retention: 
           </div>
         </div>
         <div class="stat-item" style="border-left: 3px solid #a855f7;">
-          <div class="stat-label" style="font-weight:700;color:#c084fc;">Роботы (не люди)</div>
+          <div class="stat-label" style="font-weight:700;color:#c084fc;">Роботы и предполагаемый массовый обход</div>
+          <div style="font-size:0.8rem;opacity:0.8">Для сетей дата-центров и VPN после 20 разных профилей за 5 минут учитываем последующие запросы отдельно. Оценка действует в пределах одного экземпляра Worker.</div>
           <div class="stat-value">${t.robots24h.total} <span style="font-size:0.85rem;color:#888;">запросов</span></div>
           <div style="font-size:0.78rem;color:#888;margin-top:6px;line-height:1.5;">${robotsByKind}</div>
         </div>

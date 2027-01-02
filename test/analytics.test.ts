@@ -174,3 +174,34 @@ describe('usage endpoint',()=>{
   expect(JSON.parse(event.data)).toMatchObject({k:'more',n:1});
  });
 });
+
+it("limits only rapid distinct profile visits from hosting networks and expires the window",async()=>{
+ const {bulkTraffic}=await import("../src/analytics");
+ const {env,rows}=captureEnv({WEB_BROWSER_ECONOMY:"1"});
+ const req=(org:string,ip="192.0.2.2")=>Object.assign(new Request("https://x/@a",{headers:{"user-agent":CHROME,"cf-connecting-ip":ip}}),{cf:{asOrganization:org}});
+ const dc=req("Contabo GmbH");
+ for(let i=0;i<20;i++){
+   expect(await bulkTraffic(dc,env,"user"+i,1)).toBe(false);
+   expect(await bulkTraffic(dc,env,"USER"+i,1)).toBe(false);
+ }
+ expect(await bulkTraffic(dc,env,"next",2)).toBe(true);
+ expect(await bulkTraffic(dc,env,"",3)).toBe(true);
+ expect(await bulkTraffic(req("Contabo GmbH","192.0.2.3"),env,"next",3)).toBe(false);
+ expect(await bulkTraffic(req("home connection"),env,"next",3)).toBe(false);
+ expect(await bulkTraffic(dc,env,"next",300001)).toBe(false);
+ expect(rows).toHaveLength(0);
+});
+
+it("serves only cache to a bulk visitor and excludes the request from human counts",async()=>{
+ const {bulkTraffic}=await import("../src/analytics");
+ const {env,rows}=captureEnv({WEB_BROWSER_ECONOMY:"1",WEB_PROFILE_CACHE_MINUTES:"90"});
+ const worker=(await import("../src/index")).default;
+ const req=Object.assign(new Request("https://threadsviewer.online/api/profile/next",{headers:{"user-agent":CHROME,"cf-connecting-ip":"192.0.2.9"}}),{cf:{asOrganization:"Contabo GmbH"}});
+ for(let i=0;i<20;i++)await bulkTraffic(req,env,"page"+i);
+ const tasks:Promise<any>[]=[];
+ const res=await worker.fetch(req,env,{waitUntil:(p:Promise<any>)=>tasks.push(p)} as any);
+ await Promise.all(tasks);
+ expect(await res.json()).toMatchObject({status:"cache_miss"});
+ expect(rows.some(r=>r.type==="web_robot"&&r.data.startsWith("bulk:"))).toBe(true);
+ expect(rows.some(r=>r.type==="web_api")).toBe(false);
+});

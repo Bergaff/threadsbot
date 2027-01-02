@@ -95,3 +95,15 @@ it("measures manual outcomes per page, counts people once and excludes open tabs
  expect(m).toMatchObject({prompts:5,people:1,clicks:3,clickers:1,loaded:2,seen:1,readers:1,exits:2,skipped:1,afterClick:1,blocked:1});
  expect(economyText(m,[{purpose:"profile",launches:10,seconds:120}])).toContain("0,2 мин");
 });
+
+it("separates stale refreshes, unsuccessful manual outcomes and hidden tabs",async()=>{
+ const {env,send}=fixture();
+ const {manualStats,economyText}=await import("../src/economyReport");
+ await send({events:[[1,"background_manual"]],state:"cache"});
+ for(const state of ["network","empty","private","loading","busy","missing","throttled","error"]){
+   await send({page:crypto.randomUUID(),state,posts:0,depth:0,events:[[1,"manual"],[2,"load"],[3,state],[4,"away"]]});
+ }
+ const stats=await manualStats(env.DB,0);
+ expect(stats).toMatchObject({background:1,prompts:8,clicks:8,abandoned:1,afterClick:8,failed:1,network:1,empty:1,restricted:1,busy:1,missing:1,throttled:1});
+ expect(economyText(stats)).toContain("браузер занят 1");
+});

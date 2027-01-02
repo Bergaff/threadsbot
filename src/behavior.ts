@@ -7,6 +7,8 @@ import {account} from "./store";
 import {realOwner} from "./storeFunnel";
 
 const labels:Record<string,string>={
+ busy:"Браузер занят",network:"Связь или обработка ответа",empty:"Нет публикаций",
+ throttled:"Частые запросы",background_manual:"Фоновое обновление без кнопки",
  comments_budget:"Лимит комментариев",more_budget:"Лимит продолжения",away:"Закрыли или свернули",home:"Главная",loading:"Загрузка",cache:"Кэш / готовая страница",http:"HTTP",browser:"Browser Run",
  manual:"Предложена загрузка",load:"Нажали загрузить",budget:"Лимит браузера",error:"Ошибка",
  private:"Закрытый профиль",missing:"Не найден",search:"Поиск",more:"Читать дальше",
@@ -34,7 +36,7 @@ export async function collectBehavior(req:Request,env:Env){
  const num=(v:number,max:number)=>Number.isInteger(v)&&v>=0&&v<=max;
  if(!x||!uuid(x.visitor)||!uuid(x.page)||!num(x.seq,120)||!x.seq||!num(x.seconds,86400)||
    !num(x.depth,1000)||!num(x.posts,1000)||typeof x.author!=="string"||!/^[a-zA-Z0-9_.]{0,40}$/.test(x.author)||
-   !["home","loading","cache","http","browser","manual","budget","error","private","missing"].includes(x.state)||
+   !["home","loading","cache","http","browser","manual","budget","error","private","missing","busy","network","empty","throttled"].includes(x.state)||
    !["direct","share","internal","google","yandex","telegram","external"].includes(x.source)||
    !Array.isArray(x.events)||x.events.length>64||!x.events.every((e:any)=>Array.isArray(e)&&e.length===2&&
      num(e[0],x.seconds)&&typeof e[1]==="string"&&Object.prototype.hasOwnProperty.call(labels,e[1])))return;

@@ -13,7 +13,7 @@
 import type { Env } from "./config";
 import { detectBotType } from "./profile";
 
-export type TrafficKind = "human" | "search" | "preview" | "ai" | "script" | "monitor" | "other";
+export type TrafficKind = "human" | "search" | "preview" | "ai" | "script" | "monitor" | "other" | "bulk";
 
 export interface TrafficClass {
   kind: TrafficKind;
@@ -196,10 +196,11 @@ export async function trackRequest(
   env: Env,
   request: Request,
   page: PageKind,
-  country: string
+  country: string,
+  classification?: TrafficClass
 ): Promise<TrafficClass> {
   const ua = request.headers.get("user-agent") || "";
-  const cls = classifyTraffic(ua);
+  const cls = classification ?? classifyTraffic(ua);
   const rows: Array<[string, string]> = [];
   if (cls.kind !== "human") {
     rows.push(["web_robot", `${cls.kind}:${cls.name}:${page}`]);
@@ -279,4 +280,25 @@ export async function trackUsage(env:Env,request:Request,data:{kind?:unknown;aut
   const profile=kind==='more' ? (await sha256Hex(`usage-profile|${vid}|${String(author).toLowerCase()}`)).slice(0,24) : '-';
   await insertEvents(env,[["web_usage",JSON.stringify({v:vid,k:kind,p:profile,n:kind==='comments'?count:1})]]);
   return true;
+}
+
+// A hosting provider alone is not evidence of automation. Keep short, bounded
+// per-isolate windows, using only the existing pseudonymous visitor key.
+const bursts=new WeakMap<object,Map<string,{until:number; authors:Set<string>}>>();
+export async function bulkTraffic(req:Request,env:Env,author="",now=Date.now()):Promise<boolean>{
+  if(env.WEB_BROWSER_ECONOMY!=="1" || !env.DB || !req.headers.get("cf-connecting-ip") ||
+     !isDatacenterOrg((req as any).cf?.asOrganization))return false;
+  const key=await visitorId(req,env);
+  let entries=bursts.get(env.DB);
+  if(!entries){entries=new Map();bursts.set(env.DB,entries)}
+  let row=entries.get(key);
+  if(row && row.until<=now){entries.delete(key);row=undefined}
+  if(!row && author){
+    if(entries.size>=2000)entries.delete(entries.keys().next().value!);
+    row={until:now+300000,authors:new Set()};
+    entries.set(key,row);
+  }
+  if(!row)return false;
+  if(author && row.authors.size<=20)row.authors.add(author.toLowerCase());
+  return row.authors.size>20;
 }

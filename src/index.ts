@@ -33,7 +33,7 @@ import { canonicalHostRedirect } from "./canonicalHost";
 import { rtbEnabled } from "./rtb";
 import { getMaintenance, isMaintenanceGated, maintenanceApiResponse, renderMaintenancePage, syncMaintenance } from "./maintenance";
 import { detectBotType, mergePostLists } from "./profile";
-import { visitorId, classifyTraffic, trackJsBeacon, trackRequest, trackScrape, trackUsage, trackUsageVisit, type PageKind, type TrafficClass } from "./analytics";
+import { bulkTraffic, visitorId, classifyTraffic, trackJsBeacon, trackRequest, trackScrape, trackUsage, trackUsageVisit, type PageKind, type TrafficClass } from "./analytics";
 import {
   detectLanguage,
   esc,
@@ -666,11 +666,20 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
      * Единая точка учёта запроса к сайту. Вызывается ДО отдачи из Edge-кэша,
      * иначе просмотры, отданные кэшем, в статистику не попадают (так было до pr65).
      */
-    const trackSite = async (page: PageKind, tag: string, label: string): Promise<{ isAdmin: boolean; cls: TrafficClass }> => {
+    const bulkFree=async(author="",comments=false)=>{
+      if(!await bulkTraffic(request,env,author))return false;
+      const premium=await checkPremiumUser(request,env);
+      return freeWebRequest(request,env,premium.isPremium,author,comments);
+    };
+    const trackSite = async (page: PageKind, tag: string, label: string, author=""): Promise<{ isAdmin: boolean; cls: TrafficClass }> => {
       const isAdmin = await verifyAdmin(request, env);
-      const cls = classifyTraffic(request.headers.get("user-agent") || "");
+      let cls = classifyTraffic(request.headers.get("user-agent") || "");
       if (!isAdmin) {
-        ctx.waitUntil(trackRequest(env, request, page, country));
+        if(cls.kind==="human" && await bulkFree(author,page==="comments")){
+          cls={kind:"bulk",name:"Частый обход профилей из сетей дата-центров"};
+        }
+        ctx.waitUntil(trackRequest(env, request, page, country,cls));
+        if(cls.kind==="bulk")return {isAdmin,cls};
         if (cls.kind !== "human") {
           ctx.waitUntil(logSystem(env, "info", "web", `[BOT_CRAWL] ${cls.name}: ${label}`).catch(() => {}));
         } else if (tag) {
@@ -686,6 +695,8 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     };
 
     // Beacon: страница выполнила JS в браузере - подтверждённый живой посетитель
+    if (["/api/hit","/api/behavior","/api/usage"].includes(url.pathname) && await bulkFree())
+      return new Response(null,{status:204,headers:{"cache-control":"no-store"}});
     if (url.pathname === "/api/hit") {
       if (request.method === "POST" && !(await verifyAdmin(request, env))) {
         ctx.waitUntil(Promise.all([trackJsBeacon(env, request),trackUsageVisit(env,request)]).catch(() => {}));
@@ -940,7 +951,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     if (postMatch) {
       const username = postMatch[1].toLowerCase();
       const targetPostId = postMatch[2];
-      const postTrack = await trackSite("post", "WEB_POST_VIEW", `Пост @${username}/post/${targetPostId}`);
+      const postTrack = await trackSite("post", "WEB_POST_VIEW", `Пост @${username}/post/${targetPostId}`,username);
       const edgeHit = extendedWebProfileCache ? null : await matchEdgeCache(request);
       if (edgeHit) return edgeHit;
 
@@ -967,7 +978,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       if (!isValidThreadsUsername(username)) {
         return renderNotFoundPage(lang, url.origin);
       }
-      const profileTrack = await trackSite("profile", "WEB_VIEW", `Переход на @${username}`);
+      const profileTrack = await trackSite("profile", "WEB_VIEW", `Переход на @${username}`,username);
       const isAdmin = profileTrack.isAdmin;
       const edgeHit = extendedWebProfileCache ? null : await matchEdgeCache(request);
       if (edgeHit) return edgeHit;
@@ -1035,7 +1046,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       }
 
       const isMoreReq = url.searchParams.get("more") === "1";
-      const apiTrack = await trackSite(isMoreReq ? "more" : "api", "API_REQ", isMoreReq ? `Загрузить ещё @${username}` : `Запрос профиля /api/profile/${username}`);
+      const apiTrack = await trackSite(isMoreReq ? "more" : "api", "API_REQ", isMoreReq ? `Загрузить ещё @${username}` : `Запрос профиля /api/profile/${username}`,username);
       const isAdmin = apiTrack.isAdmin;
       const economy=env.WEB_BROWSER_ECONOMY==="1";
       const crawler=economy&&!isAdmin&&apiTrack.cls.kind!=="human";
@@ -1386,7 +1397,7 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
     if (commentsMatch) {
       const username = commentsMatch[1].toLowerCase();
       const postIndex = Number(commentsMatch[2]);
-      const refresh = url.searchParams.get("refresh") === "1";
+      let refresh = url.searchParams.get("refresh") === "1";
       const cacheV2 = env.COMMENTS_CACHE_V2 === "1";
       // С pr74 сайт передаёт код поста: комментарии открываются прямо по ссылке поста
       const codeParam = url.searchParams.get("code") || "";
@@ -1397,8 +1408,9 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
       const expectedReplies = parseExpectedReplies(url.searchParams.get("r"));
       const expectReplies = expectedReplies > 0;
       const cmtTarget = postCode ? `@${username}/post/${postCode}` : `@${username}#${postIndex}`;
-      const cmtTrack = await trackSite("comments", "", `комментарии @${username}#${postIndex}`);
+      const cmtTrack = await trackSite("comments", "", `комментарии @${username}#${postIndex}`,username);
       const db = new Database(env);
+      if(cmtTrack.cls.kind==="bulk")refresh=false;
       if (!cmtTrack.isAdmin && cmtTrack.cls.kind === "human") {
         ctx.waitUntil(db.logEvent(0, "web_comments", `${username}:${postIndex}`).catch(() => {}));
       }
@@ -1507,8 +1519,15 @@ async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): P
         };
         if(commentMode==="blocked")return commentLimit();
         const day=moscowDay(Date.now());
-        const quota=commentMode==="economy" ? "eco:"+day+":"+await visitorId(request,env,day) : "";
-        if(quota && !await db.tryLock(quota,"web_eco_comments",86400000))return commentLimit("comments");
+        let quota="";
+        if(commentMode==="economy"){
+          const scope="eco:"+day+":"+await visitorId(request,env,day);
+          // Keep the first slot compatible with pr166. Each acquisition is atomic.
+          for(const slot of [scope,scope+":2",scope+":3"]){
+            if(await db.tryLock(slot,"web_eco_comments",86400000)){quota=slot;break}
+          }
+          if(!quota)return commentLimit("comments");
+        }
         const joinedFlight = !!flights?.has(flightKey);
         if (joinedFlight) markJoined(request, env.EXPERIMENT_REQUEST_METRICS === "1");
         const collect=async()=>postCode

@@ -24,12 +24,12 @@ it("reserves atomically, accounts for cancellations, bypasses paid work and rese
 });
 
 import {browserMode, budgetResponse, nextReset} from "../src/browserBudget";
-it("changes mode at 40 and stops new reservations near 90, preserving paid access",async()=>{
-  let minutes=39;
-  const env={FREE_WEB_BROWSER_MINUTES:"90",FREE_WEB_ECONOMY_MINUTES:"40",
+it("changes mode at 65 and stops new reservations near 90, preserving paid access",async()=>{
+  let minutes=64;
+  const env={FREE_WEB_BROWSER_MINUTES:"90",FREE_WEB_ECONOMY_MINUTES:"65",
     DB:{prepare:()=>({bind:()=>({first:async()=>({value:String(minutes*60000)})})})}} as unknown as Env;
   expect(await browserMode(env,true)).toBe("normal");
-  minutes=40;
+  minutes=65;
   expect(await browserMode(env,true)).toBe("economy");
   minutes=90;
   expect(await browserMode(env,true)).toBe("blocked");

@@ -25,8 +25,14 @@ export const behaviorClient = String.raw`
  ['scroll','keydown','pointerdown','touchstart'].forEach(function(k){addEventListener(k,activity,{passive:true})});
  function record(k){
    tick();
-   if(['cache','http','browser','manual','budget','loading','error','private','missing'].includes(k))state=k;
+   if(['cache','http','browser','manual','budget','loading','error','private','missing','busy','network','empty','throttled'].includes(k))state=k;
    if(events.length<64)events.push([Math.floor(elapsed/1000),k]);
+   // Capture short manual attempts between periodic snapshots. The task runs
+   // after synchronous DOM updates and carries no post text or URL.
+   if(k==='manual'||k==='background_manual'||(events.some(function(e){return e[1]==='load'})&&
+     ['loading','cache','http','browser','budget','error','private','missing','busy','network','empty','throttled'].includes(k))){
+     setTimeout(flush,0);
+   }
  }
  window.tvBehavior=record;
  var previous='';
